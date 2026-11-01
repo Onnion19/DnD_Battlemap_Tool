@@ -161,14 +161,14 @@ class Controller(QObject):
         )
         return True
 
-    def prepare_ruler(self) -> None:
+    def prepare_ruler(self) -> bool:
         self.session.blackout()
         if self.window is not None:
             self.window.canvas.repaint()
         pixmap = QPixmap(960, 540)
         if pixmap.isNull():
             self.session.fail("Calibration ruler allocation failed. Player output is black.")
-            return
+            return False
         pixmap.fill(Qt.GlobalColor.black)
         self.ruler = True
         self.preview.ruler = True
@@ -181,6 +181,11 @@ class Controller(QObject):
             geometry=self._display_geometry(self.target()),
         )
         self.session.set_grid(False)
+        return True
+
+    def show_ruler(self) -> bool:
+        # The ruler contains no secrets, so it is published immediately for measuring.
+        return self.prepare_ruler() and self.show()
 
     def show(self) -> bool:
         if self.session.pixmap is None or self.session.presentation_blocked:

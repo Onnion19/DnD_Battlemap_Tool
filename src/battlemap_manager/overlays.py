@@ -10,7 +10,7 @@ from typing import Protocol
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QTransform
 
-from .model import DisplayGeometry, MapView, Size, image_origin
+from .model import DisplayGeometry, MapView, Size, grid_origin, image_origin
 
 
 class Space(Enum):
@@ -38,8 +38,12 @@ class RenderContext:
         if space is Space.VIEWPORT:
             return QTransform()
         if self.audience is Audience.PLAYERS:
-            ox, oy = image_origin(self.view, self.viewport)
-            scale = self.view.zoom if space is Space.MAP else self.view.cell_px
+            if space is Space.MAP:
+                ox, oy = image_origin(self.view, self.viewport)
+                scale = self.view.zoom
+            else:
+                ox, oy = grid_origin(self.view, self.viewport)
+                scale = self.view.cell_px
         else:
             fitted = min(
                 self.viewport.width / self.image.width, self.viewport.height / self.image.height
@@ -47,6 +51,9 @@ class RenderContext:
             ox = (self.viewport.width - self.image.width * fitted) / 2
             oy = (self.viewport.height - self.image.height * fitted) / 2
             scale = fitted if space is Space.MAP else fitted * self.view.cell_px / self.view.zoom
+            if space is Space.GRID:
+                ox += self.view.grid_offset_x * scale
+                oy += self.view.grid_offset_y * scale
         return QTransform(scale, 0, 0, scale, ox, oy)
 
     def inverse(self, space: Space) -> QTransform:

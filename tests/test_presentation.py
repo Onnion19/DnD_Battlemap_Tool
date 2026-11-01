@@ -182,6 +182,23 @@ def test_ruler_is_private_and_not_saved_as_map(window: MainWindow) -> None:
     window.controller.close_map()
 
 
+def test_show_ruler_publishes_on_selected_screen(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window.controller.prepare("tavern.png")
+    window.controller.show()
+    old = window.controller.window
+    assert old is not None
+    target = window.screen()
+    monkeypatch.setattr(window.controller, "target", lambda: target)
+    assert window.controller.show_ruler()
+    player = window.controller.window
+    assert player is not None and player.isVisible() and player.canvas.ruler
+    assert window.session.shared and window.controller.output_screen is target
+    assert window.session.path == "Calibration ruler (25.4 cm)"
+    window.controller.close_map()
+
+
 @pytest.mark.parametrize("ratio", [1, 1.25, 1.5, 2])
 def test_session_calibration_restores_physical_cells(session: MapSession, ratio: float) -> None:
     pixmap = QPixmap(4000, 3000)

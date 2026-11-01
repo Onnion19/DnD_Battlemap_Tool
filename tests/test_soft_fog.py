@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_overlays import render
@@ -321,3 +322,135 @@ def test_right_drag_pans_without_painting_with_brush_selected(window: MainWindow
     assert scene.tool == "reveal"
     QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=end)
     assert scene.fog_mask != before
+
+
+@pytest.mark.parametrize("reveal", [True, False])
+def test_two_target_profile_hard_core_and_smoothstep_band(
+    session: MapSession, reveal: bool
+) -> None:
+    mask = prepare(session)
+    if not reveal:
+        mask.fill(QColor(0, 0, 0, 0))
+    inner_target, outer_target = (0, 50) if reveal else (100, 50)
+    session.paint_fog(
+        (200.5, 150.5),
+        (200.5, 150.5),
+        120,
+        reveal=reveal,
+        inner_radius=20,
+        target_opacity=inner_target,
+        outer_opacity=outer_target,
+    )
+    outer_alpha = round(outer_target * 255 / 100)
+    untouched = 255 if reveal else 0
+    assert mask.pixelColor(200, 150).alpha() == round(inner_target * 255 / 100)
+    assert mask.pixelColor(219, 150).alpha() == round(inner_target * 255 / 100)
+    for offset in (20, 30, 40, 50, 59):
+        u = min(max((60 - offset) / 40, 0), 1)
+        coverage = u * u * (3 - 2 * u)
+        expected = (
+            round(255 - (255 - outer_alpha) * coverage) if reveal else round(outer_alpha * coverage)
+        )
+        assert mask.pixelColor(200 + offset, 150).alpha() == expected
+    assert mask.pixelColor(260, 150).alpha() == untouched
+    snapshot = mask.copy()
+    session.paint_fog(
+        (200.5, 150.5),
+        (200.5, 150.5),
+        120,
+        reveal=reveal,
+        inner_radius=20,
+        target_opacity=inner_target,
+        outer_opacity=outer_target,
+    )
+    assert mask == snapshot
+
+
+def test_inner_and_outer_targets_are_remembered_per_tool(window: MainWindow) -> None:
+    window.controller.prepare("tavern.png")
+    window.fog_check.setChecked(True)
+    assert window.outer_target_spin.isEnabled()
+    window.tool_actions["reveal"].trigger()
+    window.target_opacity_spin.setValue(0)
+    window.outer_target_spin.setValue(50)
+    window.tool_actions["hide"].trigger()
+    assert window.target_opacity_spin.value() == 100 and window.outer_target_spin.value() == 100
+    window.outer_target_spin.setValue(70)
+    window.tool_actions["reveal"].trigger()
+    assert window.target_opacity_spin.value() == 0 and window.outer_target_spin.value() == 50
+    scene = window.session
+    assert (scene.reveal_opacity, scene.reveal_outer_opacity) == (0, 50)
+    assert (scene.hide_opacity, scene.hide_outer_opacity) == (100, 70)
+    window.outer_radius_spin.setValue(100)
+    window.inner_radius_spin.setValue(30)
+    preview = window.preview
+    QTest.mouseClick(
+        preview, Qt.MouseButton.LeftButton, pos=QPoint(preview.width() // 2, preview.height() // 2)
+    )
+    assert scene.fog_mask is not None
+    assert scene.fog_mask.pixelColor(400, 300).alpha() == 0
+    edge = scene.fog_mask.pixelColor(400 + 31, 300).alpha()
+    assert 120 < edge < 140
+    window.tool_actions["pan"].trigger()
+    assert not window.outer_target_spin.isEnabled()
+
+
+def test_invalid_outer_target_rejected(session: MapSession) -> None:
+    prepare(session)
+    with pytest.raises(ValueError, match="Outer target"):
+        session.paint_fog((0, 0), (1, 1), 20, reveal=True, outer_opacity=101)
+
+
+def test_brush_and_opacity_sliders_link_with_number_boxes(window: MainWindow) -> None:
+    window.controller.prepare("tavern.png")
+    window.fog_check.setChecked(True)
+    fields = window.brush_fields
+    outer, inner = fields["outer"], fields["inner"]
+    assert (outer.slider.minimum(), outer.slider.maximum()) == (1, 250)
+    assert (inner.slider.minimum(), inner.slider.maximum()) == (1, 250)
+    assert (outer.spin.minimum(), outer.spin.maximum()) == (1, 250)
+    for key in ("inner_target", "outer_target"):
+        assert (fields[key].slider.minimum(), fields[key].slider.maximum()) == (0, 100)
+    assert (window.dm_opacity_field.slider.minimum(), window.dm_opacity_field.slider.maximum()) == (
+        0,
+        100,
+    )
+    outer.slider.setValue(120)
+    assert window.session.brush_outer_radius == 120 and outer.spin.value() == 120
+    inner.slider.setValue(30)
+    assert window.session.brush_inner_radius == 30
+    window.inner_radius_spin.setValue(42.5)
+    assert inner.slider.value() == 42 and window.session.brush_inner_radius == 42.5
+    inner.slider.setValue(200)
+    assert window.session.brush_inner_radius == 120 and inner.slider.value() == 120
+    outer.slider.setValue(60)
+    assert window.session.brush_inner_radius == 60 and inner.slider.value() == 60
+    fields["outer_target"].slider.setValue(35)
+    assert window.session.reveal_outer_opacity == 35 and window.outer_target_spin.value() == 35
+    fields["inner_target"].spin.setValue(10)
+    assert fields["inner_target"].slider.value() == 10 and window.session.reveal_opacity == 10
+    window.dm_opacity_field.slider.setValue(80)
+    assert window.session.dm_opacity == 80
+    window.tool_actions["hide"].trigger()
+    assert fields["outer_target"].slider.value() == 100
+    window.tool_actions["pan"].trigger()
+    assert not outer.slider.isEnabled() and not fields["outer_target"].slider.isEnabled()
+
+
+def test_grid_offset_sliders_range_to_cell_size(window: MainWindow) -> None:
+    window.controller.prepare("tavern.png")
+    scene = window.session
+    assert scene.view is not None
+    x, y = window.offset_fields["x"], window.offset_fields["y"]
+    cell = scene.view.cell_px
+    assert x.spin.value() == 0 and y.spin.value() == 0
+    assert x.slider.minimum() == 0 and x.slider.maximum() == math.ceil(round(cell, 1))
+    assert x.spin.maximum() == round(cell, 1)
+    x.slider.setValue(10)
+    assert scene.view.grid_offset_x * scene.view.cell_px == pytest.approx(10)
+    window.offset_spins["y"].setValue(5.5)
+    assert scene.view.grid_offset_y * scene.view.cell_px == pytest.approx(5.5, abs=0.06)
+    x.slider.setValue(x.slider.maximum())
+    assert scene.view.grid_offset_x <= 1
+    scene.cell(5)
+    assert x.spin.maximum() == round(scene.view.cell_px, 1)

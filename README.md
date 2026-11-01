@@ -33,27 +33,31 @@ Nested symlinks/junctions are not followed.
 
 Fog starts OFF. Enable it **before Show** if the map must be hidden. Enabling or
 re-enabling starts fully black; disabling exposes the entire shared map. Reveal /
-Hide paint circular strokes in the private fitted preview. **Outer radius** and
+Hide paint circular strokes in the private fitted preview. Brush and fog settings
+use sliders with a number box next to each for exact values: radii 1-250 image
+pixels (one decimal in the box), opacities 0-100%. **Outer radius** and
 **inner radius** are independently editable in original-image pixels (including
-fractional pixels). Inside the inner radius the brush reaches the target. Between
-the two radii it fades smoothly; at the outer radius it has no effect.
+fractional pixels). Inside the inner radius the brush is hard and sets the
+**inner target opacity**. Between the two radii the change follows a smoothstep
+curve from no change at the outer radius to the **outer band target opacity** at
+the inner radius; at the outer radius it has no effect.
 **Feather width = outer minus inner** is displayed explicitly.
-Equal radii give the original hard edge; inner radius zero feathers from the centre.
+Equal radii give a hard edge; inner radius zero gives a fully soft brush.
 The outer cursor ring and inner dashed ring show the actual boundaries.
 Reducing the outer radius below the inner radius also reduces the inner radius;
 increasing the outer radius leaves the inner radius unchanged.
 
-**Target player fog opacity** is separate for Reveal and Hide: 0% is clear,
-50% dims the map, 100% is fully black. Reveal only lowers opacity toward its target;
-Hide only raises it. A hard brush reaches the target immediately. Soft brushes use
-a non-accumulating distance profile: zero effect at the outer radius, a smooth
-gradient through the feathered band, and the target inside the inner radius.
-Reveal combines the profile with existing fog using minimum opacity; Hide uses
-maximum opacity. Repeated/overlapping passes preserve the gradient rather than
-building it up. An already-clearer area is unchanged by Reveal, and an
-already-darker area is unchanged by Hide. Each tool remembers its target during
-the application run. Brush settings remain available in the controls; no fog
-or brush settings are saved to disk.
+Opacity targets: 0% is clear, 50% dims the map, 100% is fully black. The two
+targets may differ, so the band can jump at the inner radius. Example: Remove fog
+with inner 0% and outer 50% gives a clear core with a soft dim-light ring (like
+bright/dim light). Equal targets give one ordinary soft brush. Remove fog only
+lowers opacity; Add fog only raises it. Strokes use a non-accumulating distance
+profile: Remove fog combines it with existing fog using minimum opacity, Add fog
+using maximum opacity. Repeated/overlapping passes preserve the gradient rather
+than building it up. An already-clearer area is unchanged by Remove fog, and an
+already-darker area is unchanged by Add fog. Each tool remembers its own inner
+and outer targets during the application run. No fog or brush settings are
+saved to disk.
 
 Changes immediately affect a shared map. Pan / recenter
 returns to navigation. DM opacity (initially 50%) affects only the preview.
@@ -71,7 +75,8 @@ Measure the **visible picture width** in cm, not the bezel or diagonal. The defa
 Qt uses logical pixels: Windows scaling is accounted for exactly once. Resolution
 and OS DPI alone cannot determine centimetres.
 
-Prepare the private ruler check, then explicitly Show it. Measure between the
+Press **Show ruler on player display**: the ruler appears immediately on the
+selected screen (it reveals nothing, so no separate Show is needed). Measure between the
 first and last tick: **25.4 cm**, within **2 mm over that span** after calibration.
 Use native resolution and disable TV overscan. A different display needs its width
 entered/checked. The DM ruler preview is illustrative; measure the player output.
@@ -81,6 +86,11 @@ by 2%; **1 inch** resets to 2.54 cm. The current approximate cm/logical-pixel va
 is shown. Inherited bounds are 8..400 logical pixels; if calibration/restoration
 hits these bounds, an explicit notice appears, and the cm readout shows the actual
 bounded size. Custom view spacing is saved in cm, not stale logical pixels.
+
+**Grid offset X / Y** sliders (with exact number boxes) shift the grid right/down
+from 0 to one full cell, to line it up with squares drawn on the map. Defaults are
+0. The offset is stored as a fraction of a cell, so it is kept when cell size
+changes and saved per map with the view. Grid-space overlays follow the offset.
 
 Player shortcuts: `+` / `-` zoom, `[` / `]` cell size, arrows pan, `F` fit,
 `G` grid, `Esc` close. Mouse drag pans and wheel zooms under the pointer.
@@ -186,6 +196,9 @@ animation or frame-rate guarantee is made.
 
 ### Verified development results
 
+- Version 0.5.0 adds two-target soft brushes (hard inner core, smoothstep outer
+  band), slider controls, one-click ruler on the player display and grid X/Y offset;
+  **135 tests** pass.
 - Version 0.4.0 replaces the tool dropdown with an icon toolbar (Pan, Brush add
   fog, Brush remove fog) and makes right-drag always pan; **125 tests** pass.
 - Version 0.3.0 replaces the percentage hardness control with independent inner/

@@ -92,3 +92,23 @@ def test_filter_and_nonfinite_center() -> None:
     )
     fixed = bm.clamp_view(replace(view(), center_x=float("nan")), IMAGE, SCREEN)
     assert fixed.center_x == 2000
+
+
+def test_grid_offset_shifts_lines_by_fraction_of_cell() -> None:
+    image, viewport = bm.Size(1000, 1000), bm.Size(1000, 1000)
+    view = bm.MapView(1.0, 50.0, 500, 500)
+    base = bm.grid_lines(view, image, viewport)
+    assert base.xs[0] == 0
+    moved = bm.set_grid_offset(view, 20, 35)
+    assert (moved.grid_offset_x, moved.grid_offset_y) == pytest.approx((0.4, 0.7))
+    lines = bm.grid_lines(moved, image, viewport)
+    assert lines.xs[:2] == pytest.approx((20, 70))
+    assert lines.ys[:2] == pytest.approx((35, 85))
+    full = bm.set_grid_offset(view, 50, 500)
+    assert (full.grid_offset_x, full.grid_offset_y) == (1.0, 1.0)
+    assert bm.grid_lines(full, image, viewport).xs == pytest.approx(base.xs)
+    resized = replace(moved, cell_px=100)
+    assert bm.grid_lines(resized, image, viewport).xs[0] == pytest.approx(40)
+    with pytest.raises(ValueError):
+        bm.set_grid_offset(view, float("nan"), 0)
+    assert bm.clamp_view(replace(view, grid_offset_x=-1), image, viewport).grid_offset_x == 0

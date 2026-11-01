@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QSignalBlocker, QSize, Qt, QUrl
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QSplitter,
     QToolBar,
@@ -43,6 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import model as bm
 from .controller import Controller, screen_key
 from .model import filter_maps
 from .session import MapSession
@@ -50,6 +53,47 @@ from .settings import QtStore, Settings, Store
 from .view import MapPreview
 
 ROLE = Qt.ItemDataRole.UserRole
+BRUSH_MIN = 1.0
+BRUSH_MAX = 250.0
+
+
+class SliderField(QWidget):
+    """Slider with a linked number box; the number box stays the source of truth."""
+
+    def __init__(self, spin: QSpinBox | QDoubleSpinBox, minimum: float, maximum: float) -> None:
+        super().__init__()
+        self.spin = spin
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(round(minimum), round(maximum))
+        self.slider.setToolTip(spin.toolTip())
+        self.slider.setAccessibleName(spin.toolTip())
+        spin.setFixedWidth(112)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.slider, 1)
+        layout.addWidget(spin)
+        self.slider.valueChanged.connect(self._slider_moved)
+        spin.valueChanged.connect(self.refresh)
+        self.refresh()
+
+    def _slider_moved(self, value: int) -> None:
+        self.spin.setValue(value)
+        # The number box may clamp (e.g. inner radius limited by outer radius).
+        self.refresh()
+
+    def refresh(self, *_: object) -> None:
+        with QSignalBlocker(self.slider):
+            self.slider.setValue(round(self.spin.value()))
+
+    def set_maximum(self, maximum: float) -> None:
+        with QSignalBlocker(self.spin), QSignalBlocker(self.slider):
+            if isinstance(self.spin, QDoubleSpinBox):
+                self.spin.setMaximum(maximum)
+            else:
+                self.spin.setMaximum(math.floor(maximum))
+            self.slider.setMaximum(max(self.slider.minimum(), math.ceil(maximum)))
+
+
 TOOLS = (
     ("pan", "Pan", "Pan: click or drag to recenter the image. Right-drag always pans."),
     ("hide", "Add fog", "Brush add fog: increases fog toward the target opacity."),
@@ -173,12 +217,13 @@ class MainWindow(QMainWindow):
         self.width_spin.setToolTip("Measure the visible picture width, not the bezel or diagonal.")
         display_form.addRow("Screen", self.screen_combo)
         display_form.addRow("Picture width", self.width_spin)
-        ruler = QPushButton("Prepare ruler check (private)")
-        ruler.clicked.connect(self.controller.prepare_ruler)
+        ruler = QPushButton("Show ruler on player display")
+        ruler.setToolTip("Shows the calibration ruler on the selected screen immediately.")
+        ruler.clicked.connect(self.controller.show_ruler)
         display_form.addRow(ruler)
         note = QLabel(
             "Use native resolution and disable overscan. Show the ruler, then measure "
-            "10 cells = 25.4 cm. A different TV needs its width checked."
+            "10 cells = 25.4 cm on the player screen. A different TV needs its width checked."
         )
         note.setWordWrap(True)
         display_form.addRow(note)
@@ -224,6 +269,21 @@ class MainWindow(QMainWindow):
         self.opacity_spin.valueChanged.connect(self.set_grid_opacity)
         grid_form.addRow(color_button)
         grid_form.addRow("Grid opacity", self.opacity_spin)
+        self.offset_fields: dict[str, SliderField] = {}
+        self.offset_spins: dict[str, QDoubleSpinBox] = {}
+        for axis, label in (("x", "Grid offset X"), ("y", "Grid offset Y")):
+            spin = QDoubleSpinBox()
+            self.offset_spins[axis] = spin
+            spin.setDecimals(1)
+            spin.setRange(0, bm.MAX_CELL_PX)
+            spin.setSuffix(" px")
+            spin.setToolTip(
+                f"Shift the grid {'right' if axis == 'x' else 'down'} to align it with the "
+                "map. 0 to one cell; saved per map."
+            )
+            spin.valueChanged.connect(self.set_grid_offset)
+            self.offset_fields[axis] = SliderField(spin, 0, bm.MAX_CELL_PX)
+            grid_form.addRow(label, self.offset_fields[axis])
         grid_layout.addLayout(grid_form)
         controls_layout.addWidget(grid)
 
@@ -249,19 +309,20 @@ class MainWindow(QMainWindow):
             self.tool_bar.addAction(tool_action)
             self.tool_actions[key] = tool_action
         self.outer_radius_spin = QDoubleSpinBox()
-        self.outer_radius_spin.setRange(0.5, 500000)
+        self.outer_radius_spin.setRange(BRUSH_MIN, BRUSH_MAX)
         self.outer_radius_spin.setDecimals(1)
         self.outer_radius_spin.setValue(40)
-        self.outer_radius_spin.setSuffix(" image px")
-        self.outer_radius_spin.setToolTip("No effect at this radius or beyond it.")
+        self.outer_radius_spin.setSuffix(" px")
+        self.outer_radius_spin.setToolTip("No effect at this radius or beyond it (image pixels).")
         self.outer_radius_spin.valueChanged.connect(self.set_outer_radius)
         self.inner_radius_spin = QDoubleSpinBox()
-        self.inner_radius_spin.setRange(0, 40)
+        self.inner_radius_spin.setRange(BRUSH_MIN, 40)
         self.inner_radius_spin.setDecimals(1)
         self.inner_radius_spin.setValue(40)
-        self.inner_radius_spin.setSuffix(" image px")
+        self.inner_radius_spin.setSuffix(" px")
         self.inner_radius_spin.setToolTip(
-            "Full target opacity inside this radius. Equal inner/outer radii give a hard edge."
+            "Hard core at the inner target inside this radius (image pixels). "
+            "Equal inner/outer radii give a hard edge."
         )
         self.inner_radius_spin.valueChanged.connect(self.set_inner_radius)
         self.feather_label = QLabel()
@@ -269,22 +330,38 @@ class MainWindow(QMainWindow):
         self.target_opacity_spin.setRange(0, 100)
         self.target_opacity_spin.setSuffix(" %")
         self.target_opacity_spin.setToolTip(
-            "Player fog target: 0% clear, 50% dim, 100% black. Reveal only reduces toward "
-            "the target; Hide only increases toward it. The feathered band uses a distance "
-            "profile; overlapping passes do not build up opacity."
+            "Inner (hard core) player fog target: 0% clear, 50% dim, 100% black. Remove "
+            "fog only reduces toward the target; Add fog only increases toward it."
         )
         self.target_opacity_spin.valueChanged.connect(self.set_target_opacity)
+        self.outer_target_spin = QSpinBox()
+        self.outer_target_spin.setRange(0, 100)
+        self.outer_target_spin.setSuffix(" %")
+        self.outer_target_spin.setToolTip(
+            "Soft band target: between the radii the change follows a smoothstep from none at "
+            "the outer radius to this opacity at the inner radius. Overlapping passes do not "
+            "build up opacity."
+        )
+        self.outer_target_spin.valueChanged.connect(self.set_outer_target_opacity)
         self.dm_opacity_spin = QSpinBox()
         self.dm_opacity_spin.setRange(0, 100)
         self.dm_opacity_spin.setValue(50)
         self.dm_opacity_spin.setSuffix(" %")
         self.dm_opacity_spin.valueChanged.connect(self.session.set_dm_opacity)
+        self.brush_fields = {
+            "outer": SliderField(self.outer_radius_spin, BRUSH_MIN, BRUSH_MAX),
+            "inner": SliderField(self.inner_radius_spin, BRUSH_MIN, BRUSH_MAX),
+            "inner_target": SliderField(self.target_opacity_spin, 0, 100),
+            "outer_target": SliderField(self.outer_target_spin, 0, 100),
+        }
+        self.dm_opacity_field = SliderField(self.dm_opacity_spin, 0, 100)
         fog_form.addRow(self.fog_check)
-        fog_form.addRow("Brush outer radius", self.outer_radius_spin)
-        fog_form.addRow("Brush inner radius", self.inner_radius_spin)
+        fog_form.addRow("Brush outer radius", self.brush_fields["outer"])
+        fog_form.addRow("Brush inner radius", self.brush_fields["inner"])
         fog_form.addRow("Feather width", self.feather_label)
-        fog_form.addRow("Target player fog opacity", self.target_opacity_spin)
-        fog_form.addRow("DM fog opacity only", self.dm_opacity_spin)
+        fog_form.addRow("Inner target opacity", self.brush_fields["inner_target"])
+        fog_form.addRow("Outer band target opacity", self.brush_fields["outer_target"])
+        fog_form.addRow("DM fog opacity only", self.dm_opacity_field)
         controls_layout.addWidget(fog)
         controls_layout.addStretch()
         scroll = QScrollArea()
@@ -355,17 +432,19 @@ class MainWindow(QMainWindow):
             "Choose a folder with PNG/WebP maps. Prepare privately, enable fog if needed, "
             "then Show. Replacement blacks out players until Show is pressed again.\n\n"
             "Picture width is the visible screen area in cm. Default cells are 2.54 cm. "
-            "Zoom scales the image only. Prepare and Show the ruler; its 10-cell span "
+            "Zoom scales the image only. Show ruler on player display; its 10-cell span "
             "must measure 25.4 cm (within 2 mm after calibration).\n\n"
             "Player keys: +/- zoom, [/] cells, arrows pan, F fit, G grid, Esc close. "
             "Mouse drag pans; wheel zooms.\n\n"
             "DM preview toolbar: Pan, Brush add fog, Brush remove fog. Left button uses "
             "the selected tool; right-drag always pans.\n\n"
             "Fog is temporary and discarded on close/replacement/exit. DM opacity does "
-            "not affect players. Inner/outer brush radii define the solid centre and "
-            "feather width in image pixels; equal radii give a hard brush. Target player fog "
-            "opacity sets clear (0%), dim (50%) or black (100%). Reveal only reduces "
-            "toward its target and Hide only increases toward it.\n\n"
+            "not affect players. Inside the inner radius the brush is hard and sets the "
+            "inner target opacity. Between the inner and outer radius it fades with a "
+            "smoothstep from no change at the outer edge to the outer band target. Equal "
+            "targets give one soft brush; e.g. Remove fog inner 0% and outer 50% gives a clear "
+            "core with a soft dim ring. Opacity: 0% clear, 50% dim, 100% black. Remove fog "
+            "only reduces fog and Add fog only increases it.\n\n"
             "Disconnection hides output; Show is required again.\n\n"
             "Overlay architecture is available to developers; this release has no "
             "effect/text creation tools.",
@@ -465,6 +544,12 @@ class MainWindow(QMainWindow):
     def set_target_opacity(self, value: int) -> None:
         self.session.set_target_opacity(value, reveal=self.session.tool == "reveal")
 
+    def set_grid_offset(self, *_: object) -> None:
+        self.session.set_grid_offset(self.offset_spins["x"].value(), self.offset_spins["y"].value())
+
+    def set_outer_target_opacity(self, value: int) -> None:
+        self.session.set_target_opacity(value, reveal=self.session.tool == "reveal", outer=True)
+
     def choose_color(self) -> None:
         current = QColor(self.settings.grid_color())
         color = QColorDialog.getColor(current, self, "Grid color")
@@ -498,9 +583,8 @@ class MainWindow(QMainWindow):
         for key, tool_action in self.tool_actions.items():
             tool_action.setEnabled(key == "pan" or self.session.fog_enabled)
         painting = ready and self.session.fog_enabled and self.session.tool != "pan" and not ruler
-        self.outer_radius_spin.setEnabled(painting)
-        self.inner_radius_spin.setEnabled(painting)
-        self.target_opacity_spin.setEnabled(painting)
+        for field in self.brush_fields.values():
+            field.setEnabled(painting)
         with QSignalBlocker(self.outer_radius_spin):
             self.outer_radius_spin.setValue(self.session.brush_outer_radius)
         with QSignalBlocker(self.inner_radius_spin):
@@ -509,11 +593,14 @@ class MainWindow(QMainWindow):
         self.feather_label.setText(
             f"{self.session.brush_outer_radius - self.session.brush_inner_radius:.1f} image px"
         )
+        reveal = self.session.tool == "reveal"
         with QSignalBlocker(self.target_opacity_spin):
             self.target_opacity_spin.setValue(
-                self.session.reveal_opacity
-                if self.session.tool == "reveal"
-                else self.session.hide_opacity
+                self.session.reveal_opacity if reveal else self.session.hide_opacity
+            )
+        with QSignalBlocker(self.outer_target_spin):
+            self.outer_target_spin.setValue(
+                self.session.reveal_outer_opacity if reveal else self.session.hide_outer_opacity
             )
         for widget, value in (
             (self.grid_check, bool(view and view.grid)),
@@ -525,6 +612,8 @@ class MainWindow(QMainWindow):
         self.tool_actions[self.session.tool].setChecked(True)
         with QSignalBlocker(self.dm_opacity_spin):
             self.dm_opacity_spin.setValue(self.session.dm_opacity)
+        for field in (*self.brush_fields.values(), self.dm_opacity_field):
+            field.refresh()
         with QSignalBlocker(self.opacity_spin):
             self.opacity_spin.setValue(
                 round(QColor(self.settings.grid_color()).alpha() * 100 / 255)
@@ -533,6 +622,12 @@ class MainWindow(QMainWindow):
             self.zoom_label.setText(f"Image zoom: {view.zoom * 100:.1f}%")
             cm = view.cell_px / self.session.geometry.px_per_cm
             self.cell_label.setText(f"Cell: {cm:.3f} cm ({view.cell_px:.2f} logical px)")
+            for axis, fraction in (("x", view.grid_offset_x), ("y", view.grid_offset_y)):
+                field, spin = self.offset_fields[axis], self.offset_spins[axis]
+                field.set_maximum(round(view.cell_px, 1))
+                with QSignalBlocker(spin):
+                    spin.setValue(fraction * view.cell_px)
+                field.refresh()
         else:
             self.zoom_label.clear()
             self.cell_label.clear()

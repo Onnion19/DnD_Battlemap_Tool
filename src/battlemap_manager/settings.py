@@ -134,7 +134,15 @@ class Settings:
             grid = data.get("grid")
             if zoom <= 0 or cm <= 0 or not isinstance(grid, bool):
                 raise ValueError
-            return MapView(zoom, cm * geometry.px_per_cm, x, y, grid)
+            offsets = []
+            for field in ("grid_offset_x", "grid_offset_y"):
+                offset = data.get(field, 0.0)
+                if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+                    raise ValueError
+                if not math.isfinite(offset) or not 0 <= offset <= 1:
+                    raise ValueError
+                offsets.append(float(offset))
+            return MapView(zoom, cm * geometry.px_per_cm, x, y, grid, *offsets)
         except (ValueError, TypeError):
             self._warn(key, "Invalid saved map view; fitting the map.")
             return None
@@ -149,6 +157,8 @@ class Settings:
                     "center_x": view.center_x,
                     "center_y": view.center_y,
                     "grid": view.grid,
+                    "grid_offset_x": view.grid_offset_x,
+                    "grid_offset_y": view.grid_offset_y,
                 },
                 allow_nan=False,
             ),

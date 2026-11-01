@@ -145,3 +145,24 @@ def test_real_qsettings_roundtrip(tmp_path: Path) -> None:
     reopened = Settings(QtStore(QSettings(path, QSettings.Format.IniFormat)), pytest.fail)
     assert reopened.text("screen") == "window"
     assert reopened.view("f", "a.png", DisplayGeometry(1920)) == MapView(1, 50, 2, 3)
+
+
+def test_grid_offset_saved_and_legacy_views_default_to_zero() -> None:
+    store = MemoryStore()
+    settings = Settings(store, lambda _: None)
+    geometry = DisplayGeometry(1920)
+    view = MapView(1.5, 54.0, 10, 20, True, 0.25, 0.75)
+    assert settings.save_view("f", "m.png", view, geometry)
+    loaded = settings.view("f", "m.png", geometry)
+    assert loaded is not None
+    assert (loaded.grid_offset_x, loaded.grid_offset_y) == (0.25, 0.75)
+    raw = json.loads(str(next(v for v in store.values.values() if "grid_offset_x" in str(v))))
+    for field in ("grid_offset_x", "grid_offset_y"):
+        raw.pop(field)
+    key = next(k for k, v in store.values.items() if "grid_offset_x" in str(v))
+    store.values[key] = json.dumps(raw)
+    legacy = settings.view("f", "m.png", geometry)
+    assert legacy is not None and (legacy.grid_offset_x, legacy.grid_offset_y) == (0, 0)
+    raw["grid_offset_x"] = 2
+    store.values[key] = json.dumps(raw)
+    assert settings.view("f", "m.png", geometry) is None

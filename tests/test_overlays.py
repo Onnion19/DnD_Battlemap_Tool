@@ -255,3 +255,22 @@ def test_overlay_redraw_and_lifecycle(session: MapSession) -> None:
     assert not session.overlays
     with pytest.raises(ValueError):
         session.add_overlay(Overlay("no-map", Mark()))
+
+
+def test_grid_space_follows_grid_offset_for_players_and_dm() -> None:
+    view = MapView(2.0, 40.0, 100, 100, True, 0.5, 0.25)
+    image, viewport = Size(400, 300), Size(800, 600)
+    players = RenderContext(
+        image, viewport, viewport, view, DisplayGeometry(1920), Audience.PLAYERS
+    )
+    origin = players.to_target(Space.GRID, QPointF(0, 0))
+    map_origin = players.to_target(Space.MAP, QPointF(0, 0))
+    assert origin.x() - map_origin.x() == pytest.approx(20)
+    assert origin.y() - map_origin.y() == pytest.approx(10)
+    preview = Size(400, 300)
+    dm = RenderContext(image, preview, viewport, view, DisplayGeometry(1920), Audience.DM)
+    dm_origin = dm.to_target(Space.GRID, QPointF(0, 0))
+    dm_map = dm.to_target(Space.MAP, QPointF(0, 0))
+    cell = dm.to_target(Space.GRID, QPointF(1, 0)).x() - dm_origin.x()
+    assert dm_origin.x() - dm_map.x() == pytest.approx(0.5 * cell)
+    assert dm_origin.y() - dm_map.y() == pytest.approx(0.25 * cell)

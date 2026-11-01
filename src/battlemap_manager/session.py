@@ -61,6 +61,8 @@ class MapSession(QObject):
         self._brush_inner_radius = 40.0
         self.reveal_opacity = 0
         self.hide_opacity = 100
+        self.reveal_outer_opacity = 0
+        self.hide_outer_opacity = 100
         self.dm_opacity = 50
         self._overlays: tuple[Overlay, ...] = ()
         self._pristine = True
@@ -223,6 +225,12 @@ class MapSession(QObject):
         if self.view is not None:
             self._apply(bm.toggle_grid(self.view))
 
+    def set_grid_offset(self, x_px: float, y_px: float) -> None:
+        if self.view is not None:
+            view = bm.set_grid_offset(self.view, x_px, y_px)
+            if view != self.view:
+                self._apply(view)
+
     def set_fog(self, enabled: bool) -> None:
         if self.pixmap is None or (
             self.fog_enabled == enabled and not (enabled and self.presentation_blocked)
@@ -250,6 +258,7 @@ class MapSession(QObject):
         hardness: int | None = None,
         target_opacity: int | None = None,
         inner_radius: float | None = None,
+        outer_opacity: int | None = None,
     ) -> None:
         if (
             not math.isfinite(diameter)
@@ -272,10 +281,27 @@ class MapSession(QObject):
             else target_opacity
         )
         self._validate_percent(target, "Target fog opacity")
+        if outer_opacity is None:
+            # An explicit inner target without an outer one keeps a single-target brush.
+            outer_opacity = (
+                (self.reveal_outer_opacity if reveal else self.hide_outer_opacity)
+                if target_opacity is None
+                else target
+            )
+        self._validate_percent(outer_opacity, "Outer target fog opacity")
         if not self.fog_enabled or self.fog_mask is None:
             return
         if inner != diameter / 2 or target != (0 if reveal else 100):
-            paint_opacity(self.fog_mask, start, end, diameter, inner, target, reveal=reveal)
+            paint_opacity(
+                self.fog_mask,
+                start,
+                end,
+                diameter,
+                inner,
+                target,
+                reveal=reveal,
+                outer_percent=outer_opacity,
+            )
             self.changed.emit()
             return
         painter = QPainter(self.fog_mask)
@@ -342,9 +368,14 @@ class MapSession(QObject):
         self._brush_inner_radius, self._brush_outer_radius = inner, outer
         self.changed.emit()
 
-    def set_target_opacity(self, value: int, *, reveal: bool) -> None:
+    def set_target_opacity(self, value: int, *, reveal: bool, outer: bool = False) -> None:
         self._validate_percent(value, "Target fog opacity")
-        if reveal:
+        if outer:
+            if reveal:
+                self.reveal_outer_opacity = value
+            else:
+                self.hide_outer_opacity = value
+        elif reveal:
             self.reveal_opacity = value
         else:
             self.hide_opacity = value

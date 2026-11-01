@@ -54,6 +54,13 @@ class MapView:
     center_x: float
     center_y: float
     grid: bool = True
+    # Grid phase as a fraction of one cell, so it survives cell-size changes.
+    grid_offset_x: float = 0.0
+    grid_offset_y: float = 0.0
+
+
+def clamp_offset(value: float) -> float:
+    return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
 
 
 def fit_zoom(image: Size, viewport: Size) -> float:
@@ -87,6 +94,8 @@ def clamp_view(view: MapView, image: Size, viewport: Size) -> MapView:
         cell_px=clamp_cell(view.cell_px),
         center_x=_clamp_axis(view.center_x, image.width, viewport.width, zoom),
         center_y=_clamp_axis(view.center_y, image.height, viewport.height, zoom),
+        grid_offset_x=clamp_offset(view.grid_offset_x),
+        grid_offset_y=clamp_offset(view.grid_offset_y),
     )
 
 
@@ -154,6 +163,22 @@ def toggle_grid(view: MapView) -> MapView:
     return replace(view, grid=not view.grid)
 
 
+def set_grid_offset(view: MapView, x_px: float, y_px: float) -> MapView:
+    """Offsets are in logical player pixels, 0..cell_px."""
+    if not (math.isfinite(x_px) and math.isfinite(y_px)):
+        raise ValueError("Grid offset must be finite.")
+    return replace(
+        view,
+        grid_offset_x=clamp_offset(x_px / view.cell_px),
+        grid_offset_y=clamp_offset(y_px / view.cell_px),
+    )
+
+
+def grid_origin(view: MapView, viewport: Size) -> tuple[float, float]:
+    ox, oy = image_origin(view, viewport)
+    return ox + view.grid_offset_x * view.cell_px, oy + view.grid_offset_y * view.cell_px
+
+
 def preview_point(x: float, y: float, image: Size, viewport: Size) -> tuple[float, float] | None:
     if min(image.width, image.height, viewport.width, viewport.height) <= 0:
         return None
@@ -183,7 +208,8 @@ def grid_lines(view: MapView, image: Size, viewport: Size) -> GridLines:
         last = math.floor((high - origin) / view.cell_px + 1e-9)
         return tuple(origin + i * view.cell_px for i in range(first, last + 1))
 
-    return GridLines(axis(ox, left, right), axis(oy, top, bottom), (left, top, right, bottom))
+    gx, gy = grid_origin(view, viewport)
+    return GridLines(axis(gx, left, right), axis(gy, top, bottom), (left, top, right, bottom))
 
 
 def filter_maps(paths: tuple[str, ...], text: str) -> tuple[str, ...]:

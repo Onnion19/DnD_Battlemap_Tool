@@ -195,6 +195,7 @@ class Controller(QObject):
         try:
             if self.window is None:
                 self.window = BattleMapWindow(self.session, self.session.settings.grid_color())
+                self.window.canvas.grid_width = self.session.settings.grid_width()
                 self.window.closed.connect(self._closed)
                 self.window.winId()
                 handle = self.window.windowHandle()

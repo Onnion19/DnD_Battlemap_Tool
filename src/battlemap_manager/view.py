@@ -43,6 +43,7 @@ def paint_scene(
     color: str,
     audience: Audience,
     ratio: float = 1,
+    grid_width: float = 1,
 ) -> None:
     painter.fillRect(QRectF(0, 0, size.width, size.height), Qt.GlobalColor.black)
     view, pixmap = session.view, session.pixmap
@@ -67,7 +68,11 @@ def paint_scene(
         painter.drawPixmap(area, pixmap, QRectF(left, top, right - left, bottom - top))
         lines = bm.grid_lines(view, session.image, size)
         pen = QPen(QColor(color))
-        pen.setCosmetic(True)
+        if grid_width > 1:
+            # Logical pixels, so the line looks the same under Windows display scaling.
+            pen.setWidthF(grid_width)
+        else:
+            pen.setCosmetic(True)
         painter.setPen(pen)
         gl, gt, gr, gb = lines.bounds
         for x in lines.xs:
@@ -132,6 +137,7 @@ class MapCanvas(QWidget):
     def __init__(self, session: MapSession, color: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.session, self.grid_color = session, color
+        self.grid_width = 1.0
         self.ruler = False
         self._drag: QPointF | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -155,6 +161,7 @@ class MapCanvas(QWidget):
                     self.grid_color,
                     Audience.PLAYERS,
                     self.devicePixelRatioF(),
+                    self.grid_width,
                 )
         finally:
             painter.end()

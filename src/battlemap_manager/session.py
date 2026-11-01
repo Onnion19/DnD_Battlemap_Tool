@@ -63,6 +63,8 @@ class MapSession(QObject):
         self.hide_opacity = 100
         self.reveal_outer_opacity = 0
         self.hide_outer_opacity = 100
+        # Monotonic count of applied fog strokes (used to detect painting, e.g. tutorial).
+        self.fog_strokes = 0
         self.dm_opacity = 50
         self._overlays: tuple[Overlay, ...] = ()
         self._pristine = True
@@ -302,6 +304,7 @@ class MapSession(QObject):
                 reveal=reveal,
                 outer_percent=outer_opacity,
             )
+            self.fog_strokes += 1
             self.changed.emit()
             return
         painter = QPainter(self.fog_mask)
@@ -325,6 +328,7 @@ class MapSession(QObject):
                 painter.drawEllipse(QPointF(*start), diameter / 2, diameter / 2)
         finally:
             painter.end()
+        self.fog_strokes += 1
         self.changed.emit()
 
     @staticmethod

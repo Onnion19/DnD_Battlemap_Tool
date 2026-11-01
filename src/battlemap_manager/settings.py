@@ -15,11 +15,15 @@ from PySide6.QtGui import QColor
 from .model import DisplayGeometry, MapView
 
 DEFAULT_GRID_COLOR = "#80ffffff"
+DEFAULT_GRID_WIDTH = 1.0
+MIN_GRID_WIDTH = 1.0
+MAX_GRID_WIDTH = 10.0
 
 
 class Store(Protocol):
     def get(self, key: str) -> object: ...
     def set(self, key: str, value: object) -> None: ...
+    def clear(self) -> None: ...
 
 
 class MemoryStore:
@@ -31,6 +35,9 @@ class MemoryStore:
 
     def set(self, key: str, value: object) -> None:
         self.values[key] = value
+
+    def clear(self) -> None:
+        self.values.clear()
 
 
 class QtStore:
@@ -49,12 +56,19 @@ class QtStore:
         if self.settings.status() != QSettings.Status.NoError:
             raise OSError("Local preferences could not be saved.")
 
+    def clear(self) -> None:
+        self.settings.clear()
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            raise OSError("Local preferences could not be cleared.")
+
 
 class Settings:
     def __init__(self, store: Store, report: Callable[[str], None]) -> None:
         self.store = store
         self.report = report
         self._warned: set[str] = set()
+        self._locked = False
 
     def _warn(self, key: str, message: str) -> None:
         if key not in self._warned:
@@ -69,11 +83,28 @@ class Settings:
             return None
 
     def set(self, key: str, value: object) -> bool:
+        if self._locked:
+            return False
         try:
             self.store.set(key, value)
         except OSError as exc:
             self.report(f"{key}: {exc}")
             return False
+        return True
+
+    def reset(self) -> bool:
+        """Deletes every stored preference, including per-map views and the tutorial flag.
+
+        Later writes are ignored so closing widgets cannot re-save stale values; the
+        application is expected to exit afterwards.
+        """
+        try:
+            self.store.clear()
+        except OSError as exc:
+            self.report(f"Settings reset failed: {exc}")
+            return False
+        self._warned.clear()
+        self._locked = True
         return True
 
     def text(self, key: str, default: str = "") -> str:
@@ -105,6 +136,22 @@ class Settings:
             return value
         self._warn("grid_color", "Invalid color; using white at 50% opacity.")
         return DEFAULT_GRID_COLOR
+
+    def grid_width(self) -> float:
+        """Grid line width in logical pixels on the player display."""
+        value = self.get("grid_width")
+        if value is None:
+            return DEFAULT_GRID_WIDTH
+        try:
+            if not isinstance(value, (int, float, str)):
+                raise ValueError
+            width = float(value)
+            if not MIN_GRID_WIDTH <= width <= MAX_GRID_WIDTH:
+                raise ValueError
+            return width
+        except ValueError:
+            self._warn("grid_width", "Invalid grid line width; using 1 px.")
+            return DEFAULT_GRID_WIDTH
 
     @staticmethod
     def _view_key(folder: str, path: str) -> str:

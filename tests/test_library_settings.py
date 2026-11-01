@@ -83,6 +83,13 @@ def test_settings_invalid_warn_once_and_write_failure() -> None:
     store.set("grid_color", "red")
     assert settings.grid_color() == "#80ffffff"
     assert len(messages) == 2
+    assert settings.grid_width() == 1.0
+    store.set("grid_width", "2.5")  # QSettings returns strings
+    assert settings.grid_width() == 2.5
+    for invalid in ("thick", 0.5, 11, [3]):
+        store.set("grid_width", invalid)
+        assert settings.grid_width() == 1.0
+    assert len(messages) == 3
 
     class BadStore:
         def get(self, key: str) -> object:
@@ -91,10 +98,15 @@ def test_settings_invalid_warn_once_and_write_failure() -> None:
         def set(self, key: str, value: object) -> None:
             raise OSError("write failed")
 
+        def clear(self) -> None:
+            raise OSError("clear failed")
+
     settings = Settings(BadStore(), messages.append)
     assert settings.text("screen", "auto") == "auto"
     assert not settings.set("screen", "window")
     assert "write failed" in messages[-1]
+    assert not settings.reset()
+    assert "clear failed" in messages[-1]
 
 
 @pytest.mark.parametrize("ratio", [1, 1.25, 1.5, 2])

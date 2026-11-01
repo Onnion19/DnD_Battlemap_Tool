@@ -18,6 +18,17 @@ py -3.12 -m venv .venv
 # Optionally supply the maps folder as the positional argument.
 ```
 
+## First run and guided tutorial
+
+On first launch a guided tour starts. It dims the window, spotlights the control
+to use and explains it, walking through every feature with your own maps: choosing
+the folder, preparing privately, screen and picture width, the ruler, Show, zoom,
+pan, grid and grid offset, fog, both brushes, brush radii and opacity targets,
+right-drag panning, DM fog opacity, closing and help. Only the highlighted controls
+are clickable. Action steps wait until you have done them (Next unlocks); Skip step
+moves on, Back returns and Exit tour or Esc stops. Show really opens the player
+display. Replay it at any time from **Help > Replay tutorial**.
+
 ## Maps, player output and fog
 
 Choose a folder with PNG/WebP maps (subfolders supported), filter or refresh its
@@ -92,6 +103,12 @@ from 0 to one full cell, to line it up with squares drawn on the map. Defaults a
 0. The offset is stored as a fraction of a cell, so it is kept when cell size
 changes and saved per map with the view. Grid-space overlays follow the offset.
 
+**Grid color...** opens a picker that previews live on the player display while you
+pick (keeping the grid opacity). **OK** saves the color; **Cancel** restores the
+previous one. **Grid line width** (slider and number box, 1-10 logical px in 0.5
+steps, default 1) thickens the grid lines on the player display immediately and is
+remembered for all maps.
+
 Player shortcuts: `+` / `-` zoom, `[` / `]` cell size, arrows pan, `F` fit,
 `G` grid, `Esc` close. Mouse drag pans and wheel zooms under the pointer.
 - Fog brushes are selected from the icon toolbar above the preview: **Pan**,
@@ -102,9 +119,22 @@ Player shortcuts: `+` / `-` zoom, `[` / `]` cell size, arrows pan, `F` fit,
 The DM checkbox and `Ctrl+G` are synchronized. Pan preview clicks/drag recenter.
 
 Local preferences use the separate `BattlemapManager/BattlemapManager` QSettings
-namespace (Windows registry). Folder, screen, picture width, grid color/opacity,
+namespace (Windows registry, `HKEY_CURRENT_USER\Software\BattlemapManager`).
+**Battlemap > Reset settings to defaults...** asks for confirmation, forgets all of
+them (including per-map views and the tutorial flag; map files are untouched) and
+closes the application; start it again to use the defaults. Folder, screen, picture width, grid color/opacity/line
+width,
 window geometry and per-folder/per-map view are remembered. No campaign settings
 are imported.
+
+## Code layout
+
+`main_window.py` only composes the DM window. Each widget family lives in
+`src/battlemap_manager/ui/`: `library_panel.py` (maps folder),
+`display_panel.py` (screen and calibration), `grid_panel.py` (zoom, grid, offset),
+`fog_panel.py` (fog and brushes), `presentation_panel.py` and `toolbar.py` (Show,
+tools, preview), `widgets.py` (`SliderField`) and `tutorial.py` (guided tour; add a
+`Step` to `build_steps` for new features).
 
 ## Overlay extension boundary
 
@@ -196,6 +226,10 @@ animation or frame-rate guarantee is made.
 
 ### Verified development results
 
+- Version 0.6.0 adds a first-run guided tutorial (Help > Replay tutorial), live grid color
+  preview with Cancel restore, adjustable grid line width, grid opacity slider,
+  Reset settings to defaults, and the DM window split
+  into per-widget-family modules under `ui/`; **153 tests** pass.
 - Version 0.5.0 adds two-target soft brushes (hard inner core, smoothstep outer
   band), slider controls, one-click ruler on the player display and grid X/Y offset;
   **135 tests** pass.

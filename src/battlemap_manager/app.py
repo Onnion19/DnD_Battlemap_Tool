@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import qVersion
+from PySide6.QtCore import QTimer, qVersion
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
@@ -117,4 +117,6 @@ def main() -> int:
     if args.folder is not None:
         window.controller.set_library(args.folder)
     window.show()
+    # Deferred so the tour measures the laid-out window.
+    QTimer.singleShot(0, window.start_tutorial_if_new)
     return app.exec()

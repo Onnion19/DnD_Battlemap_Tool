@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 from test_overlays import render
 
 from battlemap_manager.main_window import MainWindow
@@ -134,15 +135,12 @@ def test_controls_change_actual_brush_and_remember_each_tool(window: MainWindow)
     QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=point)
     assert scene.fog_mask is not None
     assert scene.fog_mask.pixelColor(400, 300).alpha() == 128
-    window.tool_combo.setCurrentIndex(2)
-    window.tool_combo.activated.emit(2)
+    window.tool_actions["hide"].trigger()
     assert window.target_opacity_spin.value() == 100
     window.target_opacity_spin.setValue(75)
-    window.tool_combo.setCurrentIndex(1)
-    window.tool_combo.activated.emit(1)
+    window.tool_actions["reveal"].trigger()
     assert window.target_opacity_spin.value() == 50
-    window.tool_combo.setCurrentIndex(0)
-    window.tool_combo.activated.emit(0)
+    window.tool_actions["pan"].trigger()
     assert not window.target_opacity_spin.isEnabled()
     window.controller.close_map()
     window.controller.prepare("tavern.png")
@@ -270,3 +268,56 @@ def test_radius_controls_preserve_inner_and_bound_it_when_shrinking(window: Main
 def test_invalid_radii_are_rejected(session: MapSession, inner: float, outer: float) -> None:
     with pytest.raises(ValueError, match="radii"):
         session.set_brush_radii(inner, outer)
+
+
+def test_toolbar_icons_tooltips_and_brush_availability(window: MainWindow) -> None:
+    from PySide6.QtWidgets import QToolButton
+
+    window.controller.prepare("tavern.png")
+    actions = window.tool_actions
+    assert list(actions) == ["pan", "hide", "reveal"]
+    for action in actions.values():
+        assert not action.icon().isNull() and action.toolTip()
+        button = window.tool_bar.widgetForAction(action)
+        assert isinstance(button, QToolButton)
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+    assert actions["pan"].isChecked()
+    assert not actions["hide"].isEnabled() and not actions["reveal"].isEnabled()
+    window.fog_check.setChecked(True)
+    assert actions["reveal"].isChecked() and actions["hide"].isEnabled()
+    actions["hide"].trigger()
+    assert window.session.tool == "hide" and actions["hide"].isChecked()
+    assert not actions["pan"].isChecked()
+    window.fog_check.setChecked(False)
+    assert window.session.tool == "pan" and actions["pan"].isChecked()
+
+
+def test_right_drag_pans_without_painting_with_brush_selected(window: MainWindow) -> None:
+    window.controller.prepare("tavern.png")
+    window.fog_check.setChecked(True)
+    window.tool_actions["reveal"].trigger()
+    scene = window.session
+    assert scene.fog_mask is not None and scene.view is not None
+    before = scene.fog_mask.copy()
+    scene.zoom(4)
+    preview = window.preview
+    start = QPoint(preview.width() // 4, preview.height() // 4)
+    end = QPoint(preview.width() * 3 // 4, preview.height() * 3 // 4)
+    QTest.mousePress(preview, Qt.MouseButton.RightButton, pos=start)
+    pan_start = (scene.view.center_x, scene.view.center_y)
+    QTest.mouseMove(preview, end)
+    move = QMouseEvent(
+        QMouseEvent.Type.MouseMove,
+        QPointF(end),
+        preview.mapToGlobal(QPointF(end)),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(preview, move)
+    QTest.mouseRelease(preview, Qt.MouseButton.RightButton, pos=end)
+    assert (scene.view.center_x, scene.view.center_y) != pan_start
+    assert scene.fog_mask == before
+    assert scene.tool == "reveal"
+    QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=end)
+    assert scene.fog_mask != before

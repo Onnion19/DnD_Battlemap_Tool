@@ -4,8 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QGuiApplication
+from PySide6.QtCore import QPointF, QSignalBlocker, QSize, Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -23,6 +36,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -36,6 +50,49 @@ from .settings import QtStore, Settings, Store
 from .view import MapPreview
 
 ROLE = Qt.ItemDataRole.UserRole
+TOOLS = (
+    ("pan", "Pan", "Pan: click or drag to recenter the image. Right-drag always pans."),
+    ("hide", "Add fog", "Brush add fog: increases fog toward the target opacity."),
+    ("reveal", "Remove fog", "Brush remove fog: reduces fog toward the target opacity."),
+)
+
+
+def tool_icon(kind: str, color: QColor) -> QIcon:
+    """Draws theme-coloured tool icons so packaging needs no image assets."""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    if kind == "pan":
+        painter.drawLine(32, 8, 32, 56)
+        painter.drawLine(8, 32, 56, 32)
+        for tip, a, b in (
+            ((32, 6), (24, 15), (40, 15)),
+            ((32, 58), (24, 49), (40, 49)),
+            ((6, 32), (15, 24), (15, 40)),
+            ((58, 32), (49, 24), (49, 40)),
+        ):
+            path = QPainterPath(QPointF(*a))
+            path.lineTo(QPointF(*tip))
+            path.lineTo(QPointF(*b))
+            painter.drawPath(path)
+    else:
+        if kind == "hide":
+            painter.setBrush(QColor(color.red(), color.green(), color.blue(), 150))
+        else:
+            painter.setPen(QPen(color, 4, Qt.PenStyle.DashLine))
+        painter.drawEllipse(QPointF(22, 42), 17, 17)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(color, 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(56, 8, 38, 26)
+        painter.setPen(pen)
+        painter.drawLine(48, 46, 60, 46)
+        if kind == "hide":
+            painter.drawLine(54, 40, 54, 52)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class MainWindow(QMainWindow):
@@ -176,14 +233,21 @@ class MainWindow(QMainWindow):
         self.fog_check = QCheckBox("Enable fog (resets to full black)")
         self.fog_check.setToolTip("OFF reveals the full shared map; ON resets it to black.")
         self.fog_check.toggled.connect(self.session.set_fog)
-        self.tool_combo = QComboBox()
-        for label, key in (
-            ("Pan / recenter", "pan"),
-            ("Reveal / reduce fog", "reveal"),
-            ("Hide / increase fog", "hide"),
-        ):
-            self.tool_combo.addItem(label, key)
-        self.tool_combo.activated.connect(self.choose_tool)
+        self.tool_bar = QToolBar("Preview tools")
+        self.tool_bar.setIconSize(QSize(24, 24))
+        self.tool_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.tool_group = QActionGroup(self)
+        self.tool_group.setExclusive(True)
+        self.tool_actions: dict[str, QAction] = {}
+        icon_color = self.palette().color(QPalette.ColorRole.WindowText)
+        for key, name, tip in TOOLS:
+            tool_action = QAction(tool_icon(key, icon_color), name, self)
+            tool_action.setCheckable(True)
+            tool_action.setToolTip(tip)
+            tool_action.triggered.connect(lambda _=False, key=key: self.set_tool(key))
+            self.tool_group.addAction(tool_action)
+            self.tool_bar.addAction(tool_action)
+            self.tool_actions[key] = tool_action
         self.outer_radius_spin = QDoubleSpinBox()
         self.outer_radius_spin.setRange(0.5, 500000)
         self.outer_radius_spin.setDecimals(1)
@@ -216,7 +280,6 @@ class MainWindow(QMainWindow):
         self.dm_opacity_spin.setSuffix(" %")
         self.dm_opacity_spin.valueChanged.connect(self.session.set_dm_opacity)
         fog_form.addRow(self.fog_check)
-        fog_form.addRow("Preview tool", self.tool_combo)
         fog_form.addRow("Brush outer radius", self.outer_radius_spin)
         fog_form.addRow("Brush inner radius", self.inner_radius_spin)
         fog_form.addRow("Feather width", self.feather_label)
@@ -240,9 +303,10 @@ class MainWindow(QMainWindow):
         self.close_button.clicked.connect(self.controller.close_map)
         presentation_layout.addWidget(self.map_label)
         presentation_layout.addWidget(self.show_button)
+        presentation_layout.addWidget(self.tool_bar)
         presentation_layout.addWidget(self.preview, 1)
         presentation_layout.addWidget(
-            QLabel("Preview: click/drag to recenter, or paint Reveal / Hide.")
+            QLabel("Preview: right-drag always pans; left button uses the selected tool.")
         )
         presentation_layout.addWidget(self.close_button)
         splitter.addWidget(presentation)
@@ -277,7 +341,7 @@ class MainWindow(QMainWindow):
         for widget, name in (
             (self.preview, "Private DM map preview"),
             (self.fog_check, "Fog; enabling resets to black"),
-            (self.tool_combo, "DM preview tool"),
+            (self.tool_bar, "DM preview tools"),
             (self.dm_opacity_spin, "DM fog opacity; player fog always opaque"),
         ):
             widget.setAccessibleName(name)
@@ -295,6 +359,8 @@ class MainWindow(QMainWindow):
             "must measure 25.4 cm (within 2 mm after calibration).\n\n"
             "Player keys: +/- zoom, [/] cells, arrows pan, F fit, G grid, Esc close. "
             "Mouse drag pans; wheel zooms.\n\n"
+            "DM preview toolbar: Pan, Brush add fog, Brush remove fog. Left button uses "
+            "the selected tool; right-drag always pans.\n\n"
             "Fog is temporary and discarded on close/replacement/exit. DM opacity does "
             "not affect players. Inner/outer brush radii define the solid centre and "
             "feather width in image pixels; equal radii give a hard brush. Target player fog "
@@ -384,11 +450,11 @@ class MainWindow(QMainWindow):
         if isinstance(preference, str):
             self.controller.select_screen(preference)
 
-    def choose_tool(self, index: int) -> None:
-        tool: object = self.tool_combo.itemData(index)
-        if isinstance(tool, str):
-            self.session.tool = tool
-            self.session.changed.emit()
+    def set_tool(self, tool: str) -> None:
+        if tool != "pan" and not self.session.fog_enabled:
+            tool = "pan"
+        self.session.tool = tool
+        self.session.changed.emit()
 
     def set_outer_radius(self, value: float) -> None:
         self.session.set_brush_radii(min(self.session.brush_inner_radius, value), value)
@@ -428,7 +494,9 @@ class MainWindow(QMainWindow):
         self.grid_action.setEnabled(ready and not ruler)
         self.grid_check.setEnabled(ready and not ruler)
         self.fog_check.setEnabled(ready and not ruler)
-        self.tool_combo.setEnabled(ready and not ruler)
+        self.tool_bar.setEnabled(ready and not ruler)
+        for key, tool_action in self.tool_actions.items():
+            tool_action.setEnabled(key == "pan" or self.session.fog_enabled)
         painting = ready and self.session.fog_enabled and self.session.tool != "pan" and not ruler
         self.outer_radius_spin.setEnabled(painting)
         self.inner_radius_spin.setEnabled(painting)
@@ -454,8 +522,7 @@ class MainWindow(QMainWindow):
         ):
             with QSignalBlocker(widget):
                 widget.setChecked(value)
-        with QSignalBlocker(self.tool_combo):
-            self.tool_combo.setCurrentIndex(self.tool_combo.findData(self.session.tool))
+        self.tool_actions[self.session.tool].setChecked(True)
         with QSignalBlocker(self.dm_opacity_spin):
             self.dm_opacity_spin.setValue(self.session.dm_opacity)
         with QSignalBlocker(self.opacity_spin):

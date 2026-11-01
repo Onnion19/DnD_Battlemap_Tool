@@ -84,6 +84,11 @@ bounded size. Custom view spacing is saved in cm, not stale logical pixels.
 
 Player shortcuts: `+` / `-` zoom, `[` / `]` cell size, arrows pan, `F` fit,
 `G` grid, `Esc` close. Mouse drag pans and wheel zooms under the pointer.
+- Fog brushes are selected from the icon toolbar above the preview: **Pan**,
+  **Brush add fog** and **Brush remove fog** (hover for tooltips). Brushes are
+  available while fog is enabled. **Right-drag always pans**, regardless of the
+  selected tool, so you can paint with the left button and move with the right.
+
 The DM checkbox and `Ctrl+G` are synchronized. Pan preview clicks/drag recenter.
 
 Local preferences use the separate `BattlemapManager/BattlemapManager` QSettings
@@ -181,6 +186,8 @@ animation or frame-rate guarantee is made.
 
 ### Verified development results
 
+- Version 0.4.0 replaces the tool dropdown with an icon toolbar (Pan, Brush add
+  fog, Brush remove fog) and makes right-drag always pan; **125 tests** pass.
 - Version 0.3.0 replaces the percentage hardness control with independent inner/
   outer radii and an explicit feather-width readout. **123 tests** pass, including
   fractional radius accuracy, radius constraints and control synchronization.

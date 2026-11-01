@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
+    QContextMenuEvent,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -251,9 +252,15 @@ class MapPreview(QWidget):
         self._stroke = point
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() != Qt.MouseButton.LeftButton or self.ruler:
+        if self.ruler:
             return
         point = self.to_image(event.position().x(), event.position().y())
+        if event.button() == Qt.MouseButton.RightButton:
+            if point is not None:
+                self.session.center_on(*point)
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if self.session.fog_enabled and self.session.tool != "pan":
             self._painting = point is not None
             self._stroke = point
@@ -265,10 +272,16 @@ class MapPreview(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self._cursor = event.position()
         self.update()
-        if self.ruler or not event.buttons() & Qt.MouseButton.LeftButton:
+        buttons = event.buttons()
+        if self.ruler or not buttons & (Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton):
             return
         point = self.to_image(event.position().x(), event.position().y())
-        if self.session.fog_enabled and self.session.tool != "pan":
+        if buttons & Qt.MouseButton.RightButton:
+            # Right-drag pans; a concurrent left stroke resumes from the new pointer position.
+            self._stroke = None
+            if point is not None:
+                self.session.center_on(*point)
+        elif self.session.fog_enabled and self.session.tool != "pan":
             if self._painting:
                 if point is not None:
                     self._paint(point)
@@ -277,8 +290,12 @@ class MapPreview(QWidget):
             self.session.center_on(*point)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        self._painting = False
-        self._stroke = None
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._painting = False
+            self._stroke = None
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        event.accept()
 
     def leaveEvent(self, event: object) -> None:
         self._cursor = None

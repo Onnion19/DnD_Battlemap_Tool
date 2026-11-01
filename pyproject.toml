@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "battlemap-manager"
+version = "0.3.0"
+description = "Offline battlemap presentation for a calibrated second screen"
+requires-python = ">=3.12,<3.13"
+dependencies = ["PySide6==6.10.2", "numpy>=2.0,<3"]
+
+[project.scripts]
+battlemap-manager = "battlemap_manager.app:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=9.1", "ruff>=0.6", "mypy>=1.11", "pyinstaller>=6.10"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+battlemap_manager = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests", "benchmarks", "packaging"]
+
+[[tool.mypy.overrides]]
+module = ["PyInstaller.*"]
+ignore_missing_imports = true

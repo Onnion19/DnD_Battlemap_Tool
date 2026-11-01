@@ -1,0 +1,26 @@
+This distribution uses unmodified Qt 6.10.2, PySide6 6.10.2 and shiboken6 6.10.2
+from the official PyPI wheels under their applicable open-source licenses.
+
+The upstream PySide6 package explicitly states that PyPI wheels are valid for
+both open-source (LGPLv3/GPLv2/GPLv3) and commercial use:
+https://pypi.org/project/PySide6/6.10.2/
+https://doc.qt.io/qt-6/licensing.html
+
+QtCore, QtGui, QtWidgets and the WebP image plugin are used under LGPLv3, with
+third-party components under the licenses contained in their corresponding source
+archives. This distribution does not use Qt's GPL-only modules.
+
+Copyright notices and license texts are included in THIRD-PARTY-NOTICES.
+The complete upstream QtBase, QtImageFormats and PySide/shiboken source archives,
+including their build scripts and third-party sources, are provided in
+THIRD-PARTY-SOURCES alongside the binaries. Archives are checksum-verified against
+the official Qt download server. We have not modified these libraries.
+
+Qt and Python binding DLLs are separately installed in the _internal folder, not
+statically linked into the application. Recipients may replace/rebuild the LGPL
+libraries with compatible modified versions. No restriction is imposed on
+reverse engineering for debugging modifications to these LGPL components.
+Do not remove these notices or the corresponding sources on redistribution.
+
+Python and PyInstaller notices are also included. The PyInstaller bootloader's
+distribution exception applies to the packaged executable.

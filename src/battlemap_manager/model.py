@@ -1,0 +1,191 @@
+"""Pure view geometry; image zoom never changes physical grid spacing."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+CM_PER_INCH = 2.54
+DEFAULT_TV_WIDTH_CM = 90.0
+MIN_TV_WIDTH_CM = 10.0
+MAX_TV_WIDTH_CM = 1000.0
+MIN_CELL_PX = 8.0
+MAX_CELL_PX = 400.0
+MIN_ZOOM = 0.05
+MAX_ZOOM = 16.0
+ZOOM_STEP = 1.1
+CELL_STEP = 1.02
+
+
+@dataclass(frozen=True, slots=True)
+class Size:
+    width: float
+    height: float
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayGeometry:
+    screen_px_width: float
+    tv_width_cm: float = DEFAULT_TV_WIDTH_CM
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.screen_px_width) or self.screen_px_width <= 0:
+            raise ValueError("Screen width must be finite and positive.")
+        if not MIN_TV_WIDTH_CM <= self.tv_width_cm <= MAX_TV_WIDTH_CM:
+            raise ValueError("Picture width must be between 10 and 1000 cm.")
+
+    @property
+    def px_per_cm(self) -> float:
+        return self.screen_px_width / self.tv_width_cm
+
+
+def clamp_cell(value: float) -> float:
+    return min(MAX_CELL_PX, max(MIN_CELL_PX, value))
+
+
+def default_cell_px(geometry: DisplayGeometry, cell_cm: float = CM_PER_INCH) -> float:
+    return clamp_cell(cell_cm * geometry.px_per_cm)
+
+
+@dataclass(frozen=True, slots=True)
+class MapView:
+    zoom: float
+    cell_px: float
+    center_x: float
+    center_y: float
+    grid: bool = True
+
+
+def fit_zoom(image: Size, viewport: Size) -> float:
+    if min(image.width, image.height) <= 0:
+        return 1.0
+    return min(
+        MAX_ZOOM, max(MIN_ZOOM, min(viewport.width / image.width, viewport.height / image.height))
+    )
+
+
+def initial_view(image: Size, viewport: Size, cell_px: float) -> MapView:
+    return MapView(
+        fit_zoom(image, viewport), clamp_cell(cell_px), image.width / 2, image.height / 2
+    )
+
+
+def _clamp_axis(center: float, extent: float, visible: float, zoom: float) -> float:
+    if extent * zoom <= visible:
+        return extent / 2
+    half = visible / (2 * zoom)
+    return min(extent - half, max(half, center))
+
+
+def clamp_view(view: MapView, image: Size, viewport: Size) -> MapView:
+    zoom = min(MAX_ZOOM, max(MIN_ZOOM, view.zoom))
+    if not math.isfinite(view.center_x) or not math.isfinite(view.center_y):
+        view = replace(view, center_x=image.width / 2, center_y=image.height / 2)
+    return replace(
+        view,
+        zoom=zoom,
+        cell_px=clamp_cell(view.cell_px),
+        center_x=_clamp_axis(view.center_x, image.width, viewport.width, zoom),
+        center_y=_clamp_axis(view.center_y, image.height, viewport.height, zoom),
+    )
+
+
+def image_origin(view: MapView, viewport: Size) -> tuple[float, float]:
+    return (
+        viewport.width / 2 - view.center_x * view.zoom,
+        viewport.height / 2 - view.center_y * view.zoom,
+    )
+
+
+def visible_rect(view: MapView, image: Size, viewport: Size) -> tuple[float, float, float, float]:
+    ox, oy = image_origin(view, viewport)
+    return (
+        max(0.0, -ox / view.zoom),
+        max(0.0, -oy / view.zoom),
+        min(image.width, (viewport.width - ox) / view.zoom),
+        min(image.height, (viewport.height - oy) / view.zoom),
+    )
+
+
+def zoom_at(
+    view: MapView, factor: float, anchor: tuple[float, float], image: Size, viewport: Size
+) -> MapView:
+    if not math.isfinite(factor) or factor <= 0:
+        raise ValueError("Zoom factor must be finite and positive.")
+    ox, oy = image_origin(view, viewport)
+    px, py = (anchor[0] - ox) / view.zoom, (anchor[1] - oy) / view.zoom
+    zoom = min(MAX_ZOOM, max(MIN_ZOOM, view.zoom * factor))
+    cx = (viewport.width / 2 - anchor[0]) / zoom + px
+    cy = (viewport.height / 2 - anchor[1]) / zoom + py
+    return clamp_view(replace(view, zoom=zoom, center_x=cx, center_y=cy), image, viewport)
+
+
+def step_zoom(view: MapView, steps: int, image: Size, viewport: Size) -> MapView:
+    return zoom_at(
+        view, ZOOM_STEP**steps, (viewport.width / 2, viewport.height / 2), image, viewport
+    )
+
+
+def pan(view: MapView, dx: float, dy: float, image: Size, viewport: Size) -> MapView:
+    return clamp_view(
+        replace(
+            view, center_x=view.center_x - dx / view.zoom, center_y=view.center_y - dy / view.zoom
+        ),
+        image,
+        viewport,
+    )
+
+
+def center_on(view: MapView, x: float, y: float, image: Size, viewport: Size) -> MapView:
+    return clamp_view(replace(view, center_x=x, center_y=y), image, viewport)
+
+
+def fit(view: MapView, image: Size, viewport: Size) -> MapView:
+    return replace(
+        view, zoom=fit_zoom(image, viewport), center_x=image.width / 2, center_y=image.height / 2
+    )
+
+
+def step_cell(view: MapView, steps: int) -> MapView:
+    return replace(view, cell_px=clamp_cell(view.cell_px * CELL_STEP**steps))
+
+
+def toggle_grid(view: MapView) -> MapView:
+    return replace(view, grid=not view.grid)
+
+
+def preview_point(x: float, y: float, image: Size, viewport: Size) -> tuple[float, float] | None:
+    if min(image.width, image.height, viewport.width, viewport.height) <= 0:
+        return None
+    scale = min(viewport.width / image.width, viewport.height / image.height)
+    px = (x - (viewport.width - image.width * scale) / 2) / scale
+    py = (y - (viewport.height - image.height * scale) / 2) / scale
+    return (px, py) if 0 <= px < image.width and 0 <= py < image.height else None
+
+
+@dataclass(frozen=True, slots=True)
+class GridLines:
+    xs: tuple[float, ...]
+    ys: tuple[float, ...]
+    bounds: tuple[float, float, float, float]
+
+
+def grid_lines(view: MapView, image: Size, viewport: Size) -> GridLines:
+    ox, oy = image_origin(view, viewport)
+    left, top = max(0.0, ox), max(0.0, oy)
+    right = min(viewport.width, ox + image.width * view.zoom)
+    bottom = min(viewport.height, oy + image.height * view.zoom)
+    if not view.grid or right <= left or bottom <= top:
+        return GridLines((), (), (0, 0, 0, 0))
+
+    def axis(origin: float, low: float, high: float) -> tuple[float, ...]:
+        first = math.ceil((low - origin) / view.cell_px - 1e-9)
+        last = math.floor((high - origin) / view.cell_px + 1e-9)
+        return tuple(origin + i * view.cell_px for i in range(first, last + 1))
+
+    return GridLines(axis(ox, left, right), axis(oy, top, bottom), (left, top, right, bottom))
+
+
+def filter_maps(paths: tuple[str, ...], text: str) -> tuple[str, ...]:
+    words = text.casefold().split()
+    return tuple(path for path in paths if all(word in path.casefold() for word in words))

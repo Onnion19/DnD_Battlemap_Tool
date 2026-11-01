@@ -1,0 +1,484 @@
+"""Standalone DM workspace; no campaign dependencies."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .controller import Controller, screen_key
+from .model import filter_maps
+from .session import MapSession
+from .settings import QtStore, Settings, Store
+from .view import MapPreview
+
+ROLE = Qt.ItemDataRole.UserRole
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, store: Store | None = None, *, restore: bool = True) -> None:
+        super().__init__()
+        self.setWindowTitle("Battlemap Manager")
+        self.resize(1180, 780)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(100)
+        self.log.setPlaceholderText("Errors and display notices appear here.")
+        self.settings = Settings(store if store is not None else QtStore(), self.report)
+        self.session = MapSession(self.settings, self)
+        self.session.error.connect(self.report)
+        self.preview = MapPreview(self.session)
+        self.controller = Controller(self.session, self.preview, self, self.report)
+        self._paths: tuple[str, ...] = ()
+        self._build()
+        self.session.changed.connect(self.sync)
+        self.controller.library_changed.connect(self.refresh)
+        self.controller.screens_changed.connect(self.refresh_screens)
+        self.refresh_screens()
+        self.sync()
+        if restore:
+            geometry = self.settings.window_geometry()
+            if geometry is not None:
+                self.restoreGeometry(geometry)
+            folder = self.settings.folder()
+            if folder is not None:
+                self.controller.set_library(folder)
+
+    def report(self, message: str) -> None:
+        self.log.appendPlainText(message)
+        self.statusBar().showMessage(message)
+
+    def _build(self) -> None:
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        splitter = QSplitter()
+        controls = QWidget()
+        controls_layout = QVBoxLayout(controls)
+        library = QGroupBox("Maps folder")
+        library_layout = QVBoxLayout(library)
+        self.folder_label = QLabel("Choose a local folder containing PNG / WebP maps.")
+        self.folder_label.setWordWrap(True)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Filter maps...")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setMinimumHeight(150)
+        buttons = QHBoxLayout()
+        for label, action in (
+            ("Choose folder", self.choose_folder),
+            ("Refresh", self.refresh),
+            ("Open folder", self.open_folder),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            buttons.addWidget(button)
+        self.prepare_button = QPushButton("Prepare privately")
+        self.prepare_button.clicked.connect(self.prepare_selected)
+        library_layout.addWidget(self.folder_label)
+        library_layout.addWidget(self.filter_edit)
+        library_layout.addWidget(self.tree)
+        library_layout.addLayout(buttons)
+        library_layout.addWidget(self.prepare_button)
+        controls_layout.addWidget(library)
+
+        display = QGroupBox("Player display and physical calibration")
+        display_form = QFormLayout(display)
+        self.screen_combo = QComboBox()
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(10, 1000)
+        self.width_spin.setDecimals(1)
+        self.width_spin.setSuffix(" cm")
+        self.width_spin.setValue(self.settings.width_cm())
+        self.width_spin.setToolTip("Measure the visible picture width, not the bezel or diagonal.")
+        display_form.addRow("Screen", self.screen_combo)
+        display_form.addRow("Picture width", self.width_spin)
+        ruler = QPushButton("Prepare ruler check (private)")
+        ruler.clicked.connect(self.controller.prepare_ruler)
+        display_form.addRow(ruler)
+        note = QLabel(
+            "Use native resolution and disable overscan. Show the ruler, then measure "
+            "10 cells = 25.4 cm. A different TV needs its width checked."
+        )
+        note.setWordWrap(True)
+        display_form.addRow(note)
+        controls_layout.addWidget(display)
+
+        grid = QGroupBox("Grid and view")
+        self.grid_group = grid
+        grid_layout = QVBoxLayout(grid)
+        zoom_row = QHBoxLayout()
+        for label, action in (
+            ("Zoom -", lambda: self.session.zoom(-1)),
+            ("Zoom +", lambda: self.session.zoom(1)),
+            ("Fit", self.session.fit),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            zoom_row.addWidget(button)
+        grid_layout.addLayout(zoom_row)
+        self.zoom_label = QLabel()
+        grid_layout.addWidget(self.zoom_label)
+        cells = QHBoxLayout()
+        for label, action in (
+            ("Cells -", lambda: self.session.cell(-1)),
+            ("Cells +", lambda: self.session.cell(1)),
+            ("1 inch", self.session.reset_cell),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            cells.addWidget(button)
+        grid_layout.addLayout(cells)
+        self.cell_label = QLabel()
+        self.cell_label.setWordWrap(True)
+        grid_layout.addWidget(self.cell_label)
+        self.grid_check = QCheckBox("Show square grid")
+        self.grid_check.toggled.connect(self.session.set_grid)
+        grid_layout.addWidget(self.grid_check)
+        grid_form = QFormLayout()
+        color_button = QPushButton("Grid color...")
+        color_button.clicked.connect(self.choose_color)
+        self.opacity_spin = QSpinBox()
+        self.opacity_spin.setRange(0, 100)
+        self.opacity_spin.setSuffix(" %")
+        self.opacity_spin.valueChanged.connect(self.set_grid_opacity)
+        grid_form.addRow(color_button)
+        grid_form.addRow("Grid opacity", self.opacity_spin)
+        grid_layout.addLayout(grid_form)
+        controls_layout.addWidget(grid)
+
+        fog = QGroupBox("Transient fog of war")
+        self.fog_group = fog
+        fog_form = QFormLayout(fog)
+        self.fog_check = QCheckBox("Enable fog (resets to full black)")
+        self.fog_check.setToolTip("OFF reveals the full shared map; ON resets it to black.")
+        self.fog_check.toggled.connect(self.session.set_fog)
+        self.tool_combo = QComboBox()
+        for label, key in (
+            ("Pan / recenter", "pan"),
+            ("Reveal / reduce fog", "reveal"),
+            ("Hide / increase fog", "hide"),
+        ):
+            self.tool_combo.addItem(label, key)
+        self.tool_combo.activated.connect(self.choose_tool)
+        self.outer_radius_spin = QDoubleSpinBox()
+        self.outer_radius_spin.setRange(0.5, 500000)
+        self.outer_radius_spin.setDecimals(1)
+        self.outer_radius_spin.setValue(40)
+        self.outer_radius_spin.setSuffix(" image px")
+        self.outer_radius_spin.setToolTip("No effect at this radius or beyond it.")
+        self.outer_radius_spin.valueChanged.connect(self.set_outer_radius)
+        self.inner_radius_spin = QDoubleSpinBox()
+        self.inner_radius_spin.setRange(0, 40)
+        self.inner_radius_spin.setDecimals(1)
+        self.inner_radius_spin.setValue(40)
+        self.inner_radius_spin.setSuffix(" image px")
+        self.inner_radius_spin.setToolTip(
+            "Full target opacity inside this radius. Equal inner/outer radii give a hard edge."
+        )
+        self.inner_radius_spin.valueChanged.connect(self.set_inner_radius)
+        self.feather_label = QLabel()
+        self.target_opacity_spin = QSpinBox()
+        self.target_opacity_spin.setRange(0, 100)
+        self.target_opacity_spin.setSuffix(" %")
+        self.target_opacity_spin.setToolTip(
+            "Player fog target: 0% clear, 50% dim, 100% black. Reveal only reduces toward "
+            "the target; Hide only increases toward it. The feathered band uses a distance "
+            "profile; overlapping passes do not build up opacity."
+        )
+        self.target_opacity_spin.valueChanged.connect(self.set_target_opacity)
+        self.dm_opacity_spin = QSpinBox()
+        self.dm_opacity_spin.setRange(0, 100)
+        self.dm_opacity_spin.setValue(50)
+        self.dm_opacity_spin.setSuffix(" %")
+        self.dm_opacity_spin.valueChanged.connect(self.session.set_dm_opacity)
+        fog_form.addRow(self.fog_check)
+        fog_form.addRow("Preview tool", self.tool_combo)
+        fog_form.addRow("Brush outer radius", self.outer_radius_spin)
+        fog_form.addRow("Brush inner radius", self.inner_radius_spin)
+        fog_form.addRow("Feather width", self.feather_label)
+        fog_form.addRow("Target player fog opacity", self.target_opacity_spin)
+        fog_form.addRow("DM fog opacity only", self.dm_opacity_spin)
+        controls_layout.addWidget(fog)
+        controls_layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(controls)
+        scroll.setMinimumWidth(370)
+        splitter.addWidget(scroll)
+
+        presentation = QWidget()
+        presentation_layout = QVBoxLayout(presentation)
+        self.map_label = QLabel("No map prepared.")
+        self.map_label.setWordWrap(True)
+        self.show_button = QPushButton("Show on player display")
+        self.show_button.clicked.connect(self.controller.show)
+        self.close_button = QPushButton("Close map / discard fog")
+        self.close_button.clicked.connect(self.controller.close_map)
+        presentation_layout.addWidget(self.map_label)
+        presentation_layout.addWidget(self.show_button)
+        presentation_layout.addWidget(self.preview, 1)
+        presentation_layout.addWidget(
+            QLabel("Preview: click/drag to recenter, or paint Reveal / Hide.")
+        )
+        presentation_layout.addWidget(self.close_button)
+        splitter.addWidget(presentation)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(self.log)
+        self.setCentralWidget(root)
+        self.filter_edit.textChanged.connect(self.fill_tree)
+        self.tree.itemActivated.connect(lambda *_: self.prepare_selected())
+        self.screen_combo.activated.connect(self.select_screen)
+        self.width_spin.editingFinished.connect(
+            lambda: self.controller.apply_width(self.width_spin.value())
+        )
+
+        menu = self.menuBar().addMenu("&Battlemap")
+        for label, menu_action in (
+            ("Choose maps folder...", self.choose_folder),
+            ("Prepare selected map", self.prepare_selected),
+            ("Show on player display", self.controller.show),
+            ("Close map", self.controller.close_map),
+        ):
+            entry = menu.addAction(label)
+            entry.triggered.connect(menu_action)
+        self.grid_action = QAction("Show grid", self)
+        self.grid_action.setCheckable(True)
+        self.grid_action.setShortcut("Ctrl+G")
+        self.grid_action.toggled.connect(self.session.set_grid)
+        menu.addAction(self.grid_action)
+        help_menu = self.menuBar().addMenu("&Help")
+        guide = help_menu.addAction("Usage and calibration")
+        guide.triggered.connect(self.show_help)
+        for widget, name in (
+            (self.preview, "Private DM map preview"),
+            (self.fog_check, "Fog; enabling resets to black"),
+            (self.tool_combo, "DM preview tool"),
+            (self.dm_opacity_spin, "DM fog opacity; player fog always opaque"),
+        ):
+            widget.setAccessibleName(name)
+
+    def show_help(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(
+            self,
+            "Battlemap Manager",
+            "Choose a folder with PNG/WebP maps. Prepare privately, enable fog if needed, "
+            "then Show. Replacement blacks out players until Show is pressed again.\n\n"
+            "Picture width is the visible screen area in cm. Default cells are 2.54 cm. "
+            "Zoom scales the image only. Prepare and Show the ruler; its 10-cell span "
+            "must measure 25.4 cm (within 2 mm after calibration).\n\n"
+            "Player keys: +/- zoom, [/] cells, arrows pan, F fit, G grid, Esc close. "
+            "Mouse drag pans; wheel zooms.\n\n"
+            "Fog is temporary and discarded on close/replacement/exit. DM opacity does "
+            "not affect players. Inner/outer brush radii define the solid centre and "
+            "feather width in image pixels; equal radii give a hard brush. Target player fog "
+            "opacity sets clear (0%), dim (50%) or black (100%). Reveal only reduces "
+            "toward its target and Hide only increases toward it.\n\n"
+            "Disconnection hides output; Show is required again.\n\n"
+            "Overlay architecture is available to developers; this release has no "
+            "effect/text creation tools.",
+        )
+
+    def choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose maps folder")
+        if folder:
+            self.controller.set_library(Path(folder))
+
+    def open_folder(self) -> None:
+        library = self.controller.library
+        if library is None:
+            self.report("Choose a maps folder first.")
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(library.folder))):
+            self.report("Windows could not open the maps folder.")
+
+    def refresh(self) -> None:
+        library = self.controller.library
+        if library is None:
+            self._paths = ()
+        else:
+            self.folder_label.setText(str(library.folder))
+            try:
+                self._paths = library.list_maps()
+            except OSError as exc:
+                self._paths = ()
+                self.report(f"Library could not be read: {exc}")
+            if not self._paths:
+                self.report("No PNG/WebP maps found. Add files in this folder and Refresh.")
+        self.fill_tree()
+
+    def fill_tree(self, *_: object) -> None:
+        self.tree.clear()
+        folders: dict[str, QTreeWidgetItem] = {}
+        for path in filter_maps(self._paths, self.filter_edit.text()):
+            parts = path.split("/")
+            parent: QTreeWidgetItem | None = None
+            for index, part in enumerate(parts[:-1]):
+                prefix = "/".join(parts[: index + 1])
+                if prefix not in folders:
+                    item = QTreeWidgetItem([part])
+                    if parent is None:
+                        self.tree.addTopLevelItem(item)
+                    else:
+                        parent.addChild(item)
+                    item.setExpanded(True)
+                    folders[prefix] = item
+                parent = folders[prefix]
+            item = QTreeWidgetItem([parts[-1]])
+            item.setData(0, ROLE, path)
+            item.setToolTip(0, path)
+            if parent is None:
+                self.tree.addTopLevelItem(item)
+            else:
+                parent.addChild(item)
+
+    def prepare_selected(self) -> None:
+        item = self.tree.currentItem()
+        value: object = None if item is None else item.data(0, ROLE)
+        if isinstance(value, str):
+            self.controller.prepare(value)
+        else:
+            self.report("Select an image, not a folder, to prepare.")
+
+    def refresh_screens(self) -> None:
+        with QSignalBlocker(self.screen_combo):
+            self.screen_combo.clear()
+            self.screen_combo.addItem("Automatic (another screen)", "auto")
+            self.screen_combo.addItem("In a window", "window")
+            for screen in QGuiApplication.screens():
+                geometry = screen.geometry()
+                self.screen_combo.addItem(
+                    f"{screen.name()} ({geometry.width()} x {geometry.height()} logical px)",
+                    screen_key(screen),
+                )
+            index = self.screen_combo.findData(self.settings.text("screen", "auto"))
+            self.screen_combo.setCurrentIndex(max(0, index))
+
+    def select_screen(self, index: int) -> None:
+        preference: object = self.screen_combo.itemData(index)
+        if isinstance(preference, str):
+            self.controller.select_screen(preference)
+
+    def choose_tool(self, index: int) -> None:
+        tool: object = self.tool_combo.itemData(index)
+        if isinstance(tool, str):
+            self.session.tool = tool
+            self.session.changed.emit()
+
+    def set_outer_radius(self, value: float) -> None:
+        self.session.set_brush_radii(min(self.session.brush_inner_radius, value), value)
+
+    def set_inner_radius(self, value: float) -> None:
+        self.session.set_brush_radii(value, self.session.brush_outer_radius)
+
+    def set_target_opacity(self, value: int) -> None:
+        self.session.set_target_opacity(value, reveal=self.session.tool == "reveal")
+
+    def choose_color(self) -> None:
+        current = QColor(self.settings.grid_color())
+        color = QColorDialog.getColor(current, self, "Grid color")
+        if color.isValid():
+            color.setAlpha(current.alpha())
+            self.apply_color(color)
+
+    def apply_color(self, color: QColor) -> None:
+        if self.settings.set("grid_color", color.name(QColor.NameFormat.HexArgb)):
+            if self.controller.window is not None:
+                self.controller.window.canvas.grid_color = self.settings.grid_color()
+            self.session.changed.emit()
+
+    def set_grid_opacity(self, value: int) -> None:
+        color = QColor(self.settings.grid_color())
+        color.setAlpha(round(value * 255 / 100))
+        self.apply_color(color)
+
+    def sync(self) -> None:
+        view = self.session.view
+        ready = view is not None
+        ruler = self.controller.ruler
+        self.grid_group.setEnabled(ready and not ruler)
+        self.fog_group.setEnabled(ready and not ruler)
+        self.show_button.setEnabled(ready and not self.session.presentation_blocked)
+        self.close_button.setEnabled(ready)
+        self.grid_action.setEnabled(ready and not ruler)
+        self.grid_check.setEnabled(ready and not ruler)
+        self.fog_check.setEnabled(ready and not ruler)
+        self.tool_combo.setEnabled(ready and not ruler)
+        painting = ready and self.session.fog_enabled and self.session.tool != "pan" and not ruler
+        self.outer_radius_spin.setEnabled(painting)
+        self.inner_radius_spin.setEnabled(painting)
+        self.target_opacity_spin.setEnabled(painting)
+        with QSignalBlocker(self.outer_radius_spin):
+            self.outer_radius_spin.setValue(self.session.brush_outer_radius)
+        with QSignalBlocker(self.inner_radius_spin):
+            self.inner_radius_spin.setMaximum(self.session.brush_outer_radius)
+            self.inner_radius_spin.setValue(self.session.brush_inner_radius)
+        self.feather_label.setText(
+            f"{self.session.brush_outer_radius - self.session.brush_inner_radius:.1f} image px"
+        )
+        with QSignalBlocker(self.target_opacity_spin):
+            self.target_opacity_spin.setValue(
+                self.session.reveal_opacity
+                if self.session.tool == "reveal"
+                else self.session.hide_opacity
+            )
+        for widget, value in (
+            (self.grid_check, bool(view and view.grid)),
+            (self.grid_action, bool(view and view.grid)),
+            (self.fog_check, self.session.fog_enabled),
+        ):
+            with QSignalBlocker(widget):
+                widget.setChecked(value)
+        with QSignalBlocker(self.tool_combo):
+            self.tool_combo.setCurrentIndex(self.tool_combo.findData(self.session.tool))
+        with QSignalBlocker(self.dm_opacity_spin):
+            self.dm_opacity_spin.setValue(self.session.dm_opacity)
+        with QSignalBlocker(self.opacity_spin):
+            self.opacity_spin.setValue(
+                round(QColor(self.settings.grid_color()).alpha() * 100 / 255)
+            )
+        if view is not None:
+            self.zoom_label.setText(f"Image zoom: {view.zoom * 100:.1f}%")
+            cm = view.cell_px / self.session.geometry.px_per_cm
+            self.cell_label.setText(f"Cell: {cm:.3f} cm ({view.cell_px:.2f} logical px)")
+        else:
+            self.zoom_label.clear()
+            self.cell_label.clear()
+        state = (
+            "BLOCKED - output black"
+            if self.session.presentation_blocked
+            else "SHARED"
+            if self.session.shared
+            else "PRIVATE"
+        )
+        self.map_label.setText(f"{state}: {self.session.path}" if ready else "No map prepared.")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.settings.set("window_geometry", self.saveGeometry())
+        self.controller.close_map()
+        super().closeEvent(event)

@@ -1,0 +1,155 @@
+"""Typed extension boundary, independent of widgets and authoring tools."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter, QTransform
+
+from .model import DisplayGeometry, MapView, Size, image_origin
+
+
+class Space(Enum):
+    MAP = "map"
+    GRID = "grid"
+    VIEWPORT = "viewport"
+
+
+class Audience(Enum):
+    PLAYERS = "players"
+    DM = "dm"
+
+
+@dataclass(frozen=True, slots=True)
+class RenderContext:
+    image: Size
+    viewport: Size
+    player_viewport: Size
+    view: MapView
+    geometry: DisplayGeometry
+    audience: Audience
+    device_ratio: float = 1.0
+
+    def transform(self, space: Space) -> QTransform:
+        if space is Space.VIEWPORT:
+            return QTransform()
+        if self.audience is Audience.PLAYERS:
+            ox, oy = image_origin(self.view, self.viewport)
+            scale = self.view.zoom if space is Space.MAP else self.view.cell_px
+        else:
+            fitted = min(
+                self.viewport.width / self.image.width, self.viewport.height / self.image.height
+            )
+            ox = (self.viewport.width - self.image.width * fitted) / 2
+            oy = (self.viewport.height - self.image.height * fitted) / 2
+            scale = fitted if space is Space.MAP else fitted * self.view.cell_px / self.view.zoom
+        return QTransform(scale, 0, 0, scale, ox, oy)
+
+    def inverse(self, space: Space) -> QTransform:
+        transform, ok = self.transform(space).inverted()
+        if not ok:
+            raise ValueError("Overlay coordinate transform is not invertible.")
+        return transform
+
+    def to_target(self, space: Space, point: QPointF) -> QPointF:
+        return self.transform(space).map(point)
+
+    def from_target(self, space: Space, point: QPointF) -> QPointF:
+        return self.inverse(space).map(point)
+
+    def image_rect(self) -> QRectF:
+        return self.transform(Space.MAP).mapRect(QRectF(0, 0, self.image.width, self.image.height))
+
+
+class Drawable(Protocol):
+    def bounds(self) -> QRectF:
+        """Conservative local bounds, including strokes and text extents."""
+        ...
+
+    def draw(self, painter: QPainter, context: RenderContext) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Overlay:
+    identity: str
+    drawable: Drawable
+    space: Space = Space.MAP
+    audience: Audience = Audience.PLAYERS
+    order: int = 0
+    visible: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.identity or self.identity != self.identity.strip():
+            raise ValueError("Overlay identity must be nonempty, without surrounding spaces.")
+        if not isinstance(self.space, Space) or not isinstance(self.audience, Audience):
+            raise ValueError("Invalid overlay space or audience.")
+        if type(self.order) is not int or type(self.visible) is not bool:
+            raise ValueError("Overlay order must be an integer and visibility a boolean.")
+
+
+class OverlayRenderError(RuntimeError):
+    pass
+
+
+def render_overlays(
+    painter: QPainter, entries: tuple[Overlay, ...], context: RenderContext
+) -> None:
+    eligible = tuple(
+        item
+        for item in entries
+        if item.visible and (context.audience is Audience.DM or item.audience is Audience.PLAYERS)
+    )
+    if not eligible:
+        return
+    # Composite through a separate layer: callbacks cannot disable the final image-area clip.
+    ratio = context.device_ratio
+    layer = QImage(
+        math.ceil(context.viewport.width * ratio),
+        math.ceil(context.viewport.height * ratio),
+        QImage.Format.Format_ARGB32_Premultiplied,
+    )
+    if layer.isNull():
+        raise OverlayRenderError("Overlay layer allocation failed.")
+    layer.setDevicePixelRatio(ratio)
+    layer.fill(Qt.GlobalColor.transparent)
+    target = QPainter(layer)
+    if not target.isActive():
+        raise OverlayRenderError("Overlay layer painter could not start.")
+    try:
+        for item in sorted(eligible, key=lambda entry: entry.order):
+            target.save()
+            try:
+                bounds = item.drawable.bounds()
+                if not all(
+                    math.isfinite(v)
+                    for v in (bounds.x(), bounds.y(), bounds.width(), bounds.height())
+                ):
+                    raise ValueError("Bounds must be finite.")
+                if bounds.width() < 0 or bounds.height() < 0:
+                    raise ValueError("Bounds must not have negative extents.")
+                transform = context.transform(item.space)
+                if not transform.mapRect(bounds).intersects(
+                    context.image_rect().intersected(
+                        QRectF(0, 0, context.viewport.width, context.viewport.height)
+                    )
+                ):
+                    continue
+                target.setTransform(transform)
+                target.setRenderHint(QPainter.RenderHint.Antialiasing)
+                item.drawable.draw(target, context)
+            except Exception as exc:
+                raise OverlayRenderError(f"Overlay '{item.identity}' failed: {exc}") from exc
+            finally:
+                target.restore()
+    finally:
+        target.end()
+    painter.save()
+    try:
+        painter.setClipRect(context.image_rect(), Qt.ClipOperation.IntersectClip)
+        painter.drawImage(QPointF(0, 0), layer)
+    finally:
+        painter.restore()

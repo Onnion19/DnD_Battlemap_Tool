@@ -221,3 +221,10 @@ class Settings:
     def folder(self) -> Path | None:
         path = self.text("library")
         return Path(path) if path else None
+
+    def collapsed_panels(self) -> frozenset[str]:
+        """Names of the control panels the user collapsed."""
+        return frozenset(name for name in self.text("collapsed_panels").split(",") if name)
+
+    def set_collapsed_panels(self, names: frozenset[str]) -> bool:
+        return self.set("collapsed_panels", ",".join(sorted(names)))

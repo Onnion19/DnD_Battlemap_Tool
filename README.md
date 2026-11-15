@@ -30,6 +30,15 @@ are clickable. Action steps wait until you have done them (Next unlocks); Skip s
 moves on, Back returns and Exit tour or Esc stops. Show really opens the player
 display. Replay it at any time from **Help > Replay tutorial**.
 
+## Collapsible control panels
+
+Each panel in the controls column (Maps folder, display, grid, fog and Shapes) sits
+under a clickable title: click it to collapse or expand the panel, or use
+**Battlemap > Expand all panels / Collapse all panels**. Collapsed panels are
+remembered between runs. The tutorial expands any panel it points at; choosing a
+shape tool or selecting a shape scrolls to a collapsed Shapes panel's title
+without expanding it.
+
 ## Maps, player output and fog
 
 Choose a folder with PNG/WebP maps (subfolders supported), filter or refresh its
@@ -127,7 +136,7 @@ namespace (Windows registry, `HKEY_CURRENT_USER\Software\BattlemapManager`).
 them (including per-map views and the tutorial flag; map files are untouched) and
 closes the application; start it again to use the defaults. Folder, screen, picture width, grid color/opacity/line
 width,
-window geometry and per-folder/per-map view are remembered. No campaign settings
+window geometry, collapsed panels and per-folder/per-map view are remembered. No campaign settings
 are imported.
 
 ## Shapes

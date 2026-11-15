@@ -6,8 +6,10 @@ them in sync with the session.
 
 from __future__ import annotations
 
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QAction, QCloseEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -30,7 +32,7 @@ from .ui.presentation_panel import PresentationPanel
 from .ui.shape_panel import ShapePanel
 from .ui.toolbar import TOOLS, tool_icon
 from .ui.tutorial import Tutorial
-from .ui.widgets import SliderField
+from .ui.widgets import CollapsibleSection, SliderField
 from .view import MapPreview
 
 __all__ = ["BRUSH_MAX", "BRUSH_MIN", "ROLE", "TOOLS", "MainWindow", "SliderField", "tool_icon"]
@@ -65,6 +67,9 @@ HELP_TEXT = (
     "steps back from a half-drawn shape. Remove all shapes has no undo. Shapes show "
     "on the player display and are discarded when the map changes or closes.\n\n"
     "Disconnection hides output; Show is required again.\n\n"
+    "Click a panel title (e.g. Maps folder or Shapes) to collapse or expand it; "
+    "Battlemap > Expand all / Collapse all panels does all at once. Collapsed panels "
+    "are remembered.\n\n"
     "Help > Replay tutorial walks through every feature step by step. "
     "Battlemap > Reset settings to defaults forgets all saved preferences.\n\n"
     "Overlay architecture is available to developers (see the README); this release "
@@ -95,6 +100,10 @@ class MainWindow(QMainWindow):
         self.session.shapes.changed.connect(self.sync)
         self.sync()
         if restore:
+            collapsed = self.settings.collapsed_panels()
+            for name, section in self.sections.items():
+                if name in collapsed:
+                    section.set_expanded(False)
             geometry = self.settings.window_geometry()
             if geometry is not None:
                 self.restoreGeometry(geometry)
@@ -117,14 +126,18 @@ class MainWindow(QMainWindow):
 
         controls = QWidget()
         controls_layout = QVBoxLayout(controls)
-        for panel in (
-            self.library_panel,
-            self.display_panel,
-            self.grid_panel,
-            self.fog_panel,
-            self.shape_panel,
+        self.sections: dict[str, CollapsibleSection] = {}
+        for name, panel in (
+            ("maps", self.library_panel),
+            ("display", self.display_panel),
+            ("grid", self.grid_panel),
+            ("fog", self.fog_panel),
+            ("shapes", self.shape_panel),
         ):
-            controls_layout.addWidget(panel)
+            section = CollapsibleSection(panel)
+            section.expanded_changed.connect(self._save_sections)
+            self.sections[name] = section
+            controls_layout.addWidget(section)
         controls_layout.addStretch()
         self.controls_scroll = QScrollArea()
         self.controls_scroll.setWidgetResizable(True)
@@ -154,6 +167,11 @@ class MainWindow(QMainWindow):
         self.grid_action.setShortcut("Ctrl+G")
         self.grid_action.toggled.connect(self.session.set_grid)
         menu.addAction(self.grid_action)
+        menu.addSeparator()
+        self.expand_all_action = menu.addAction("Expand all panels")
+        self.expand_all_action.triggered.connect(lambda: self.set_all_sections(True))
+        self.collapse_all_action = menu.addAction("Collapse all panels")
+        self.collapse_all_action.triggered.connect(lambda: self.set_all_sections(False))
         menu.addSeparator()
         self.reset_action = menu.addAction("Reset settings to defaults...")
         self.reset_action.setToolTip(
@@ -216,7 +234,8 @@ class MainWindow(QMainWindow):
         if not self.confirm(
             "Reset settings to defaults",
             "This forgets the maps folder, player screen, picture width, grid color, opacity "
-            "and line width, window size, the zoom/cell size/grid offset saved for each map, "
+            "and line width, window size, collapsed panels, the zoom/cell size/grid offset "
+            "saved for each map, "
             "and shows the tutorial again on next start.\n\n"
             "Your map image files are not touched. The open map and its fog are closed and "
             "Battlemap Manager will close.\n\nReset all settings now?",
@@ -265,12 +284,47 @@ class MainWindow(QMainWindow):
     def set_tool(self, tool: str) -> None:
         self.tool_bar.set_tool(tool)
 
-    def reveal(self, widget: QWidget) -> bool:
-        """Scrolls the controls column to ``widget`` if it lives there; says whether it did."""
+    def section_of(self, widget: QWidget) -> CollapsibleSection | None:
+        for section in self.sections.values():
+            if section.isAncestorOf(widget) or section is widget:
+                return section
+        return None
+
+    def set_all_sections(self, expanded: bool) -> None:
+        for section in self.sections.values():
+            section.set_expanded(expanded)
+
+    def _save_sections(self) -> None:
+        self.settings.set_collapsed_panels(
+            frozenset(name for name, section in self.sections.items() if not section.expanded)
+        )
+
+    def expand_to(self, widget: QWidget) -> bool:
+        """Expands the collapsed panel holding ``widget``; says whether it changed anything."""
+        section = self.section_of(widget)
+        if section is None or section.expanded:
+            return False
+        section.set_expanded(True)
+        # Lay out now so a following scroll sees the expanded panel's real geometry.
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        return True
+
+    def reveal(self, widget: QWidget, *, expand: bool = True) -> bool:
+        """Scrolls the controls column to ``widget`` if it lives there; says whether it did.
+
+        A collapsed panel is expanded first, or with ``expand=False`` its header is shown
+        instead so the user's choice to collapse it is respected.
+        """
         scroll = self.controls_scroll
         controls = scroll.widget()
         if controls is None or not controls.isAncestorOf(widget):
             return False
+        section = self.section_of(widget)
+        if section is not None and not section.expanded:
+            if expand:
+                self.expand_to(widget)
+            else:
+                widget = section.header
         horizontal = scroll.horizontalScrollBar().value()
         scroll.ensureWidgetVisible(widget, 0, 30)
         scroll.horizontalScrollBar().setValue(horizontal)
@@ -283,7 +337,7 @@ class MainWindow(QMainWindow):
         chose_shape = shape is not None and shape != self._last_shape
         self._last_tool, self._last_shape = tool, shape
         if chose_tool or chose_shape:
-            self.reveal(self.shape_panel)
+            self.reveal(self.shape_panel, expand=False)
 
     def sync(self) -> None:
         ready = self.session.view is not None

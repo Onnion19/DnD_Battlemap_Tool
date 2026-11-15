@@ -183,6 +183,26 @@ def test_every_step_targets_visible_controls(
     tutorial.finish()
 
 
+def test_the_tour_expands_collapsed_panels_it_points_at(
+    window: MainWindow, app: QApplication
+) -> None:
+    window.controller.prepare("tavern.png")
+    window.set_all_sections(False)
+    tutorial = window.start_tutorial()
+    for index, step in enumerate(tutorial.steps):
+        tutorial.go(index)
+        app.processEvents()
+        tutorial.poll()
+        for target in step.targets():
+            if isinstance(target, QWidget):
+                section = window.section_of(target)
+                assert section is None or section.expanded, step.title
+                assert target.isVisibleTo(window), step.title
+        assert tutorial.holes or index == 0, step.title
+    assert all(section.expanded for section in window.sections.values())
+    tutorial.finish()
+
+
 def test_tour_follows_window_resize(window: MainWindow, app: QApplication) -> None:
     tutorial = window.start_tutorial()
     window.resize(window.width() + 120, window.height() + 60)

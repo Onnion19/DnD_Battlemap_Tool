@@ -81,7 +81,8 @@ def test_the_panel_follows_the_fog_panel(window: MainWindow) -> None:
     assert layout is not None
     items = [layout.itemAt(index) for index in range(layout.count())]
     widgets = [item.widget() for item in items if item is not None]
-    assert [w for w in widgets if w is not None] == [
+    assert [w for w in widgets if w is not None] == list(window.sections.values())
+    assert [section.panel for section in window.sections.values()] == [
         window.library_panel,
         window.display_panel,
         window.grid_panel,
@@ -89,7 +90,7 @@ def test_the_panel_follows_the_fog_panel(window: MainWindow) -> None:
         window.shape_panel,
     ]
     assert isinstance(window.shape_panel, ShapePanel)
-    assert window.shape_panel.title() == "Shapes"
+    assert window.sections["shapes"].header.text() == "Shapes"
 
 
 def test_the_sliders_cover_the_style_limits(window: MainWindow) -> None:

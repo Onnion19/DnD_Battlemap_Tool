@@ -538,8 +538,11 @@ class Tutorial(QWidget):
         step = self.step
         self.completed = False
         self.baseline = step.snapshot()
-        for target in step.targets():
-            if isinstance(target, QWidget) and self.main.reveal(target):
+        widgets = [target for target in step.targets() if isinstance(target, QWidget)]
+        for widget in widgets:
+            self.main.expand_to(widget)
+        for widget in widgets:
+            if self.main.reveal(widget):
                 break
         self.progress.setText(f"Step {self.index + 1} of {len(self.steps)}")
         self.title.setText(step.title)

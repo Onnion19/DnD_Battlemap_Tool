@@ -276,7 +276,7 @@ def test_toolbar_icons_tooltips_and_brush_availability(window: MainWindow) -> No
 
     window.controller.prepare("tavern.png")
     actions = window.tool_actions
-    assert list(actions) == ["pan", "hide", "reveal"]
+    assert list(actions)[:3] == ["pan", "hide", "reveal"]
     for action in actions.values():
         assert not action.icon().isNull() and action.toolTip()
         button = window.tool_bar.widgetForAction(action)

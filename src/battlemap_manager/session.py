@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from .fog import paint_opacity
 from .model import DisplayGeometry, MapView, Size
 from .overlays import Overlay
 from .settings import Settings
+from .shapes import ShapeEditor, is_shape_tool
+from .tools import EDIT, FOG_TOOLS, PAN, REVEAL
 
 
 def read_image(path: Path) -> QPixmap:
@@ -56,7 +59,8 @@ class MapSession(QObject):
         self.presentation_blocked = False
         self.fog_enabled = False
         self.fog_mask: QImage | None = None
-        self.tool = "pan"
+        self._tool = PAN
+        self.shapes = ShapeEditor(self)
         self._brush_outer_radius = 40.0
         self._brush_inner_radius = 40.0
         self.reveal_opacity = 0
@@ -86,6 +90,35 @@ class MapSession(QObject):
     @property
     def overlays(self) -> tuple[Overlay, ...]:
         return self._overlays
+
+    @property
+    def tool(self) -> str:
+        return self._tool
+
+    def tool_available(self, tool: str) -> bool:
+        """Whether a left-button tool can be used now: fog needs fog, shapes need a live map."""
+        if tool == PAN:
+            return True
+        if tool in FOG_TOOLS:
+            return self.fog_enabled
+        if not is_shape_tool(tool):
+            return False
+        return self.shared and (tool != EDIT or self.shapes.selected is not None)
+
+    def set_tool(self, tool: str) -> None:
+        """Switch tool; one that cannot be used right now leaves the pan tool active."""
+        previous = self._tool
+        self._switch_tool(tool if self.tool_available(tool) else PAN)
+        if self._tool != previous:
+            self.changed.emit()
+
+    def _switch_tool(self, tool: str) -> None:
+        self._tool = tool
+        self.shapes.tool_changed(tool)
+
+    def _leave_shape_tool(self) -> None:
+        if is_shape_tool(self._tool):
+            self._switch_tool(PAN)
 
     def prepare(
         self,
@@ -124,9 +157,10 @@ class MapSession(QObject):
         self.presentation_blocked = False
         self.fog_enabled = False
         self.fog_mask = None
-        self.tool = "pan"
+        self._tool = PAN
         self.dm_opacity = 50
         self._overlays = ()
+        self.shapes.reset()
 
     def clear(self) -> None:
         self.save()
@@ -137,11 +171,13 @@ class MapSession(QObject):
 
     def blackout(self) -> None:
         self.shared = False
+        self._leave_shape_tool()
         self.changed.emit()
 
     def fail(self, message: str) -> None:
         self.shared = False
         self.presentation_blocked = True
+        self._leave_shape_tool()
         self.changed.emit()
         self.error.emit(message)
 
@@ -245,9 +281,11 @@ class MapSession(QObject):
             return
         self.fog_mask = mask
         self.fog_enabled = enabled
-        self.tool = "reveal" if enabled else "pan"
         if enabled:
             self.presentation_blocked = False
+            self._switch_tool(REVEAL)
+        elif self._tool in FOG_TOOLS:
+            self._switch_tool(PAN)
         self.changed.emit()
 
     def paint_fog(
@@ -408,7 +446,14 @@ class MapSession(QObject):
         self.changed.emit()
 
     def remove_overlay(self, identity: str) -> None:
-        if not any(item.identity == identity for item in self.overlays):
-            raise KeyError(identity)
-        self._overlays = tuple(item for item in self.overlays if item.identity != identity)
-        self.changed.emit()
+        self.remove_overlays((identity,))
+
+    def remove_overlays(self, identities: Iterable[str]) -> None:
+        """Remove several overlays with one change notification; unknown identities raise."""
+        wanted = set(identities)
+        missing = wanted - {item.identity for item in self.overlays}
+        if missing:
+            raise KeyError(min(missing))
+        if wanted:
+            self._overlays = tuple(item for item in self.overlays if item.identity not in wanted)
+            self.changed.emit()

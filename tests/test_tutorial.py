@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect
+import pytest
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItemIterator, QWidget
+from shape_support import DiamondShape, click, place
 
 from battlemap_manager.main_window import TUTORIAL_DONE, MainWindow
+from battlemap_manager.session import MapSession
 from battlemap_manager.settings import MemoryStore
+from battlemap_manager.shapes import register_shape
 from battlemap_manager.ui.library_panel import ROLE
 from battlemap_manager.ui.tutorial import Tutorial, visible_rect
 
@@ -184,3 +189,198 @@ def test_tour_follows_window_resize(window: MainWindow, app: QApplication) -> No
     app.processEvents()
     assert tutorial.geometry() == window.rect()
     tutorial.finish()
+
+
+def test_escape_cancels_a_half_drawn_shape_before_it_ends_the_tour(
+    window: MainWindow, app: QApplication
+) -> None:
+    window.controller.prepare("tavern.png")
+    assert window.controller.show()
+    tutorial = window.start_tutorial()
+    session = window.session
+    session.set_tool("circle")
+    click(session, 5.5, 5.5)
+    assert session.shapes.pending
+    QTest.keyClick(window.preview, Qt.Key.Key_Escape)
+    assert not session.shapes.pending and session.tool == "circle"
+    assert window.tutorial is tutorial and tutorial.isVisible()
+    # With nothing half-drawn Esc keeps its tour meaning, even over the preview.
+    QTest.keyClick(window.preview, Qt.Key.Key_Escape)
+    app.processEvents()
+    assert window.tutorial is None
+    assert session.tool == "circle"
+
+
+SHAPE_TOOLS = ("select", "circle", "rectangle", "edit")
+SHAPE_STEPS = [
+    "Shapes on the map",
+    "Tool: Circle",
+    "Place a circle",
+    "Shape look",
+    "Place a square",
+    "Select and move",
+    "Resize a shape",
+    "Delete shapes",
+]
+
+
+@pytest.fixture
+def shared(window: MainWindow) -> Tutorial:
+    window.controller.prepare("tavern.png")
+    assert window.controller.show()
+    return window.start_tutorial()
+
+
+def drag(session: MapSession, start: tuple[float, float], end: tuple[float, float]) -> None:
+    session.shapes.press(QPointF(*start), tolerance=0.1)
+    session.shapes.move(QPointF(*end))
+    session.shapes.release(QPointF(*end))
+
+
+def test_the_shape_steps_come_after_the_fog_steps_and_before_closing(
+    window: MainWindow,
+) -> None:
+    titles = [step.title for step in window.start_tutorial().steps]
+    first = titles.index(SHAPE_STEPS[0])
+    assert titles[first : first + len(SHAPE_STEPS)] == SHAPE_STEPS
+    assert titles.index("DM fog opacity") < first
+    assert titles[first + len(SHAPE_STEPS)] == "Close the map"
+    assert titles[-1] == "Help is always here"
+
+
+def test_the_intro_highlights_the_shape_tools_as_one_group(shared: Tutorial) -> None:
+    window = shared.main
+    shared.go(step_index(shared, "Shapes on the map"))
+    assert len(shared.holes) == 1 and shared.next_button.isEnabled()
+    hole = shared.holes[0]
+    bar = window.tool_bar
+    shape_buttons = [bar.widgetForAction(window.tool_actions[key]) for key in SHAPE_TOOLS]
+    shape_buttons += [bar.widgetForAction(bar.delete_action), bar.widgetForAction(bar.clear_action)]
+    for button in shape_buttons:
+        assert button is not None and hole.contains(visible_rect(button, window))
+    for key in ("pan", "hide", "reveal"):
+        button = bar.widgetForAction(window.tool_actions[key])
+        assert button is not None and not hole.contains(visible_rect(button, window).center())
+
+
+def test_a_kind_registered_later_joins_the_highlighted_tool_group(
+    app: QApplication, maps: Path, shape_registry: dict[str, type]
+) -> None:
+    register_shape(DiamondShape)
+    window = MainWindow(MemoryStore(), restore=False)
+    try:
+        assert window.controller.set_library(maps)
+        window.show()
+        app.processEvents()
+        tutorial = window.start_tutorial()
+        tutorial.go(step_index(tutorial, "Shapes on the map"))
+        button = window.tool_bar.widgetForAction(window.tool_actions["diamond"])
+        assert len(tutorial.holes) == 1
+        assert button is not None and tutorial.holes[0].contains(visible_rect(button, window))
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_shape_steps_wait_for_a_prepared_and_shown_map(window: MainWindow) -> None:
+    tutorial = window.start_tutorial()
+    tutorial.go(step_index(tutorial, "Tool: Circle"))
+    assert "Needs a prepared map" in tutorial.status.text()
+    assert not tutorial.next_button.isEnabled() and tutorial.skip_button.isVisibleTo(tutorial)
+    window.controller.prepare("tavern.png")
+    tutorial.poll()
+    assert "Needs the map on the player display" in tutorial.status.text()
+    assert window.controller.show()
+    tutorial.poll()
+    assert tutorial.status.text() == "Waiting: select the Circle tool."
+
+
+def test_steps_that_act_on_a_shape_need_one(shared: Tutorial) -> None:
+    for title in ("Select and move", "Resize a shape", "Delete shapes"):
+        shared.go(step_index(shared, title))
+        assert "Needs a shape on the map" in shared.status.text(), title
+        assert not shared.next_button.isEnabled(), title
+    place(shared.main.session, "circle", (5.5, 5.5), (7.5, 5.5))
+    shared.poll()
+    assert shared.status.text() == "Waiting: delete a shape."
+
+
+def test_the_tool_and_placing_steps_follow_what_the_user_does(shared: Tutorial) -> None:
+    window, session = shared.main, shared.main.session
+    shared.go(step_index(shared, "Tool: Circle"))
+    assert not shared.completed and len(shared.holes) == 1
+    window.tool_actions["circle"].trigger()
+    shared.poll()
+    assert shared.completed
+
+    shared.go(step_index(shared, "Place a circle"))
+    assert not shared.completed
+    place(session, "rectangle", (1, 1), (3, 2))
+    shared.poll()
+    assert not shared.completed, "only a circle counts here"
+    place(session, "circle", (5.5, 5.5), (7.5, 5.5))
+    shared.poll()
+    assert shared.completed
+
+    shared.go(step_index(shared, "Place a square"))
+    assert not shared.completed, "the rectangle from before the step does not count"
+    place(session, "rectangle", (1, 4), (3, 5))
+    shared.poll()
+    assert shared.completed
+
+
+def test_the_look_step_shows_the_whole_panel_and_waits_for_a_change(shared: Tutorial) -> None:
+    window = shared.main
+    shared.go(step_index(shared, "Shape look"))
+    panel = window.shape_panel
+    full = QRect(panel.mapTo(window, QPoint()), panel.size())
+    visible = visible_rect(panel, window)
+    # Only the height matters: font metrics can make the column scroll sideways.
+    assert (visible.top(), visible.bottom()) == (full.top(), full.bottom()), "scrolled into view"
+    assert not shared.completed
+    panel.border_spin.setValue(panel.border_spin.value() + 3)
+    shared.poll()
+    assert shared.completed
+
+
+def test_moving_and_resizing_are_told_apart(shared: Tutorial) -> None:
+    window, session = shared.main, shared.main.session
+    place(session, "circle", (5.5, 5.5), (7.5, 5.5))
+    session.set_tool("select")
+    move, resize = step_index(shared, "Select and move"), step_index(shared, "Resize a shape")
+
+    shared.go(move)
+    window.shape_panel.border_spin.setValue(9)
+    shared.poll()
+    assert not shared.completed, "restyling is not moving"
+    place(session, "edit", (5.5, 5.5), (8.5, 5.5))
+    shared.poll()
+    assert not shared.completed, "resizing is not moving"
+    shared.go(move)
+    drag(session, (5.5, 5.5), (6.5, 5.5))
+    shared.poll()
+    assert shared.completed
+
+    shared.go(resize)
+    drag(session, (6.5, 5.5), (5.5, 5.5))
+    shared.poll()
+    assert not shared.completed, "moving is not resizing"
+    place(session, "edit", (6.5, 5.5), (8.5, 5.5))
+    shared.poll()
+    assert shared.completed
+
+
+def test_the_delete_step_accepts_delete_and_remove_all(shared: Tutorial) -> None:
+    window, session = shared.main, shared.main.session
+    place(session, "circle", (5.5, 5.5), (7.5, 5.5))
+    place(session, "rectangle", (1, 1), (3, 2))
+    shared.go(step_index(shared, "Delete shapes"))
+    assert len(shared.holes) == 3 and not shared.completed
+    window.tool_bar.delete_action.trigger()
+    shared.poll()
+    assert shared.completed
+    shared.go(step_index(shared, "Delete shapes"))
+    assert not shared.completed
+    window.tool_bar.clear_action.trigger()
+    shared.poll()
+    assert shared.completed and session.shapes.count == 0

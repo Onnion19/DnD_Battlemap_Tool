@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QKeySequence,
     QMouseEvent,
@@ -21,6 +22,8 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from ..tools import FOG_TOOLS, PAN
 
 if TYPE_CHECKING:
     from ..main_window import MainWindow
@@ -45,6 +48,10 @@ class Step:
     blocked: bool = False
     """Highlight only; clicking is disabled (e.g. actions that would end the tour's map)."""
     needs_map: bool = False
+    needs_shared: bool = False
+    """The step only works while the map is shown on the player display (shapes)."""
+    needs_shape: bool = False
+    """The step acts on a shape, so at least one must exist."""
 
 
 def visible_rect(widget: QWidget, top: QWidget) -> QRect:
@@ -65,9 +72,58 @@ def build_steps(window: MainWindow) -> list[Step]:
     grid, fog, presentation = window.grid_panel, window.fog_panel, window.presentation_panel
     tools = presentation.tool_bar
 
-    def tool_button(key: str) -> list[Target]:
-        button = tools.widgetForAction(tools.actions_by_tool[key])
+    def button_of(action: QAction | None) -> list[Target]:
+        button = None if action is None else tools.widgetForAction(action)
         return [] if button is None else [button]
+
+    def tool_button(key: str) -> list[Target]:
+        return button_of(tools.actions_by_tool.get(key))
+
+    def shape_tools() -> list[Target]:
+        """One highlight around the neighboring shape tools and commands."""
+        actions = [
+            action
+            for key, action in tools.actions_by_tool.items()
+            if key != PAN and key not in FOG_TOOLS
+        ]
+        box = QRect()
+        for action in (*actions, tools.delete_action, tools.clear_action):
+            button = tools.widgetForAction(action)
+            if button is not None:
+                box |= visible_rect(button, window)
+        return [] if box.isEmpty() else [box]
+
+    def count_of(kind: str) -> int:
+        return sum(1 for shape in session.shapes.shapes if shape.kind == kind)
+
+    def placed(kind: str) -> Callable[[object], bool]:
+        def check(before: object) -> bool:
+            return isinstance(before, int) and count_of(kind) > before
+
+        return check
+
+    def outlines() -> dict[str, QRectF]:
+        entries, found = session.shapes.entries, session.shapes.shapes
+        return {
+            entry.identity: shape.outline_bounds()
+            for entry, shape in zip(entries, found, strict=True)
+        }
+
+    def then_and_now(before: object) -> list[tuple[QRectF, QRectF]]:
+        """The outline of each shape that was there when the step began, then and now."""
+        if not isinstance(before, dict):
+            return []
+        now = outlines()
+        return [(old, now[identity]) for identity, old in before.items() if identity in now]
+
+    def moved(before: object) -> bool:
+        return any(
+            old.size() == new.size() and old.topLeft() != new.topLeft()
+            for old, new in then_and_now(before)
+        )
+
+    def resized(before: object) -> bool:
+        return any(old.size() != new.size() for old, new in then_and_now(before))
 
     def center() -> object:
         view = session.view
@@ -263,7 +319,7 @@ def build_steps(window: MainWindow) -> list[Step]:
             "if the whole map fits.)",
             lambda: [presentation.preview],
             "right-drag on the preview with a brush selected",
-            lambda before: before is not None and session.tool != "pan" and center() != before,
+            lambda before: before is not None and session.tool in FOG_TOOLS and center() != before,
             center,
             needs_map=True,
         ),
@@ -274,9 +330,111 @@ def build_steps(window: MainWindow) -> list[Step]:
             needs_map=True,
         ),
         Step(
+            "Shapes on the map",
+            "The toolbar also has shape tools: Select, Circle, Square, Edit size, Delete "
+            "and Remove all. Use them to mark areas of effect, hazards or objects while "
+            "you play. Shapes snap to the grid and appear on your preview and on the player "
+            "display. They stay until you delete them, close the map or replace it. The "
+            "tools unlock once the map is shown on the player display.",
+            shape_tools,
+        ),
+        Step(
+            "Tool: Circle",
+            "Select the Circle tool (hover an icon to see its name and a hint). While a "
+            "shape tool is active the left mouse button draws or selects shapes on the "
+            "preview; the right button still pans.",
+            lambda: tool_button("circle"),
+            "select the Circle tool",
+            lambda _: session.tool == "circle",
+            needs_map=True,
+            needs_shared=True,
+        ),
+        Step(
+            "Place a circle",
+            "Click a cell to set the center, then move out: the circle grows in half-cell "
+            "steps, so its diameter is always a whole number of cells (one at least), and a "
+            "live preview follows the pointer on your screen only. Click again to place it; "
+            "dragging from the center and releasing works too. Esc cancels a half-drawn "
+            "shape.",
+            lambda: [presentation.preview],
+            "place a circle on the preview",
+            placed("circle"),
+            lambda: count_of("circle"),
+            needs_map=True,
+            needs_shared=True,
+        ),
+        Step(
+            "Shape look",
+            "The new shape is selected (cyan outline). Border width, Border color, "
+            "Interior color and Interior opacity restyle it live on both screens. With no "
+            "shape selected the same controls set the look of the next shapes you draw. "
+            "Change one of them now.",
+            lambda: [window.shape_panel],
+            "change a shape setting",
+            lambda before: session.shapes.style != before,
+            lambda: session.shapes.style,
+            needs_map=True,
+            needs_shared=True,
+        ),
+        Step(
+            "Place a square",
+            "Select the Square tool, click one corner and then the opposite corner; both "
+            "snap to grid lines. Hold Shift for an exact square, or release it for any "
+            "rectangle.",
+            lambda: [*tool_button("rectangle"), presentation.preview],
+            "place a square on the preview",
+            placed("rectangle"),
+            lambda: count_of("rectangle"),
+            needs_map=True,
+            needs_shared=True,
+        ),
+        Step(
+            "Select and move",
+            "Placing a shape returns to the Select tool (or pick it here). Click a shape to "
+            "select it, drag it to move it in whole cells, and click empty space to "
+            "deselect. Esc while dragging puts it back. Move a shape now.",
+            lambda: [*tool_button("select"), presentation.preview],
+            "drag a shape on the preview",
+            moved,
+            outlines,
+            needs_map=True,
+            needs_shared=True,
+            needs_shape=True,
+        ),
+        Step(
+            "Resize a shape",
+            "With a shape selected choose Edit size, click a new center (circle) or corner "
+            "(square), then click again to set the new size. It keeps its colors and "
+            "border. Pick a different size to continue.",
+            lambda: [*tool_button("edit"), presentation.preview],
+            "redraw the selected shape at another size",
+            resized,
+            outlines,
+            needs_map=True,
+            needs_shared=True,
+            needs_shape=True,
+        ),
+        Step(
+            "Delete shapes",
+            "Select a shape and press Del or the bin button to delete it. Remove all "
+            "shapes clears the whole map at once, without asking. Closing the map or "
+            "preparing another one also removes every shape.",
+            lambda: [
+                *button_of(tools.delete_action),
+                *button_of(tools.clear_action),
+                presentation.preview,
+            ],
+            "delete a shape",
+            lambda before: isinstance(before, int) and session.shapes.count < before,
+            lambda: session.shapes.count,
+            needs_map=True,
+            needs_shared=True,
+            needs_shape=True,
+        ),
+        Step(
             "Close the map",
-            "When the scene ends, Close map discards fog and blacks out the player display. "
-            "It is disabled during the tour.",
+            "When the scene ends, Close map discards the fog and every shape and blacks out "
+            "the player display. It is disabled during the tour.",
             lambda: [presentation.close_button],
             blocked=True,
         ),
@@ -380,17 +538,8 @@ class Tutorial(QWidget):
         step = self.step
         self.completed = False
         self.baseline = step.snapshot()
-        scroll = self.main.controls_scroll
-        controls = scroll.widget()
         for target in step.targets():
-            if (
-                isinstance(target, QWidget)
-                and controls is not None
-                and controls.isAncestorOf(target)
-            ):
-                horizontal = scroll.horizontalScrollBar().value()
-                scroll.ensureWidgetVisible(target, 0, 30)
-                scroll.horizontalScrollBar().setValue(horizontal)
+            if isinstance(target, QWidget) and self.main.reveal(target):
                 break
         self.progress.setText(f"Step {self.index + 1} of {len(self.steps)}")
         self.title.setText(step.title)
@@ -404,6 +553,7 @@ class Tutorial(QWidget):
 
     def poll(self) -> None:
         step = self.step
+        session = self.main.session
         if step.done is not None and not self.completed:
             self.completed = step.done(self.baseline)
         waiting = step.done is not None and not self.completed
@@ -416,8 +566,12 @@ class Tutorial(QWidget):
             text = f"Read, try the highlighted controls if you like, then press {action}."
         elif self.completed:
             text = "\N{CHECK MARK} Done. Press Next."
-        elif step.needs_map and self.main.session.view is None:
+        elif step.needs_map and session.view is None:
             text = "Needs a prepared map: go Back to prepare one, or Skip step."
+        elif step.needs_shared and not session.shared:
+            text = "Needs the map on the player display: go Back to show it, or Skip step."
+        elif step.needs_shape and session.shapes.count == 0:
+            text = "Needs a shape on the map: go Back to place one, or Skip step."
         else:
             text = f"Waiting: {step.task}."
         self.status.setText(text)

@@ -126,6 +126,9 @@ def render_overlays(
     target = QPainter(layer)
     if not target.isActive():
         raise OverlayRenderError("Overlay layer painter could not start.")
+    transforms: dict[Space, QTransform] = {}
+    image_area: QRectF | None = None
+    visible_area = QRectF()
     try:
         for item in sorted(eligible, key=lambda entry: entry.order):
             target.save()
@@ -138,12 +141,16 @@ def render_overlays(
                     raise ValueError("Bounds must be finite.")
                 if bounds.width() < 0 or bounds.height() < 0:
                     raise ValueError("Bounds must not have negative extents.")
-                transform = context.transform(item.space)
-                if not transform.mapRect(bounds).intersects(
-                    context.image_rect().intersected(
+                if image_area is None:
+                    image_area = context.image_rect()
+                    visible_area = image_area.intersected(
                         QRectF(0, 0, context.viewport.width, context.viewport.height)
                     )
-                ):
+                transform = transforms.get(item.space)
+                if transform is None:
+                    transform = context.transform(item.space)
+                    transforms[item.space] = transform
+                if not transform.mapRect(bounds).intersects(visible_area):
                     continue
                 target.setTransform(transform)
                 target.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -156,7 +163,8 @@ def render_overlays(
         target.end()
     painter.save()
     try:
-        painter.setClipRect(context.image_rect(), Qt.ClipOperation.IntersectClip)
+        assert image_area is not None
+        painter.setClipRect(image_area, Qt.ClipOperation.IntersectClip)
         painter.drawImage(QPointF(0, 0), layer)
     finally:
         painter.restore()

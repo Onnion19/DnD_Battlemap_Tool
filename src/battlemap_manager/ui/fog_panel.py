@@ -3,21 +3,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel
 
 from ..session import MapSession
-from .widgets import SliderField
+from ..tools import FOG_TOOLS, REVEAL
+from .widgets import SliderField, percent_spin
 
 BRUSH_MIN = 1.0
 BRUSH_MAX = 250.0
-
-
-def percent_spin(tooltip: str = "") -> QSpinBox:
-    spin = QSpinBox()
-    spin.setRange(0, 100)
-    spin.setSuffix(" %")
-    spin.setToolTip(tooltip)
-    return spin
 
 
 def radius_spin(tooltip: str) -> QDoubleSpinBox:
@@ -86,10 +79,10 @@ class FogPanel(QGroupBox):
         self.session.set_brush_radii(value, self.session.brush_outer_radius)
 
     def set_target_opacity(self, value: int) -> None:
-        self.session.set_target_opacity(value, reveal=self.session.tool == "reveal")
+        self.session.set_target_opacity(value, reveal=self.session.tool == REVEAL)
 
     def set_outer_target_opacity(self, value: int) -> None:
-        self.session.set_target_opacity(value, reveal=self.session.tool == "reveal", outer=True)
+        self.session.set_target_opacity(value, reveal=self.session.tool == REVEAL, outer=True)
 
     def sync(self, enabled: bool) -> None:
         session = self.session
@@ -97,7 +90,7 @@ class FogPanel(QGroupBox):
         self.fog_check.setEnabled(enabled)
         with QSignalBlocker(self.fog_check):
             self.fog_check.setChecked(session.fog_enabled)
-        painting = enabled and session.fog_enabled and session.tool != "pan"
+        painting = enabled and session.fog_enabled and session.tool in FOG_TOOLS
         for field in self.brush_fields.values():
             field.setEnabled(painting)
         with QSignalBlocker(self.outer_radius_spin):
@@ -108,7 +101,7 @@ class FogPanel(QGroupBox):
         self.feather_label.setText(
             f"{session.brush_outer_radius - session.brush_inner_radius:.1f} image px"
         )
-        reveal = session.tool == "reveal"
+        reveal = session.tool == REVEAL
         with QSignalBlocker(self.target_opacity_spin):
             self.target_opacity_spin.setValue(
                 session.reveal_opacity if reveal else session.hide_opacity

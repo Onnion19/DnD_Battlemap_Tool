@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 from battlemap_manager.main_window import MainWindow
 from battlemap_manager.session import MapSession
 from battlemap_manager.settings import MemoryStore, Settings
+from battlemap_manager.shapes import SHAPE_TYPES, GenericShape
 
 
 @pytest.fixture(scope="session")
@@ -51,3 +52,12 @@ def session(app: QApplication) -> Iterator[MapSession]:
     scene = MapSession(Settings(MemoryStore(), lambda message: pytest.fail(message)))
     yield scene
     scene.clear()
+
+
+@pytest.fixture
+def shape_registry() -> Iterator[dict[str, type[GenericShape]]]:
+    """The live shape registry, restored afterwards so tests can register toy kinds."""
+    saved = dict(SHAPE_TYPES)
+    yield SHAPE_TYPES
+    SHAPE_TYPES.clear()
+    SHAPE_TYPES.update(saved)

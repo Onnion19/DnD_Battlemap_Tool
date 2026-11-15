@@ -8,6 +8,14 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QDoubleSpinBox, QHBoxLayout, QSlider, QSpinBox, QWidget
 
 
+def percent_spin(tooltip: str = "") -> QSpinBox:
+    spin = QSpinBox()
+    spin.setRange(0, 100)
+    spin.setSuffix(" %")
+    spin.setToolTip(tooltip)
+    return spin
+
+
 class SliderField(QWidget):
     """Slider with a linked number box; the number box stays the source of truth."""
 

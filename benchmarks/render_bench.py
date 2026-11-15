@@ -15,14 +15,22 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QRectF, Qt, qVersion
+from PySide6.QtCore import QPointF, QRectF, Qt, qVersion
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from battlemap_manager.main_window import MainWindow
 from battlemap_manager.model import DisplayGeometry
-from battlemap_manager.overlays import Overlay, RenderContext
+from battlemap_manager.overlays import Audience, Overlay, RenderContext, Space
+from battlemap_manager.session import MapSession
 from battlemap_manager.settings import MemoryStore
+from battlemap_manager.shapes import MAX_SHAPES
+from battlemap_manager.tools import PAN
+from battlemap_manager.view import context_for
+
+# A busy combat: a few templates per player and a few more for the monsters.
+TYPICAL_SHAPES = 20
+UHD = (3840, 2160)
 
 
 class MemoryCounters(ctypes.Structure):
@@ -70,6 +78,34 @@ class Sample:
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, f"Element {self.index}")
 
 
+def place_shapes(scene: MapSession, total: int) -> int:
+    """Place overlapping circles and squares through the real shape editor, spread over the view."""
+    context = context_for(scene, scene.viewport, Audience.PLAYERS)
+    area = context.image_rect().intersected(
+        QRectF(0, 0, scene.viewport.width, scene.viewport.height)
+    )
+    columns = min(10, total)
+    rows = math.ceil(total / columns)
+    for i in range(total):
+        first = context.from_target(
+            Space.GRID,
+            QPointF(
+                area.left() + area.width() * (1 + i % columns) / (columns + 1),
+                area.top() + area.height() * (1 + i // columns) / (rows + 1),
+            ),
+        )
+        circle = i % 2 == 0
+        scene.set_tool("circle" if circle else "rectangle")
+        offset = (1.5, 0.0) if circle else (3.0, 2.0)
+        second = QPointF(first.x() + offset[0], first.y() + offset[1])
+        for point in (first, second):
+            scene.shapes.press(point, tolerance=0.1)
+            scene.shapes.release(point)
+    scene.shapes.select(None)
+    scene.set_tool(PAN)
+    return scene.shapes.count
+
+
 def measure(
     window: MainWindow,
     app: QApplication,
@@ -77,26 +113,37 @@ def measure(
     count: int,
     with_overlays: bool = False,
     soft_fog: bool = False,
+    shapes: int = 0,
+    output: tuple[int, int] = (1920, 1080),
 ) -> dict[str, object]:
     scene = window.session
+    geometry = DisplayGeometry(output[0], 90)
     window.controller.close_map()
     pixmap = QPixmap(extent, extent)
     pixmap.fill(Qt.GlobalColor.darkRed)
-    scene.calibrate(DisplayGeometry(1920, 90))
+    scene.calibrate(geometry)
     scene.prepare(f"synthetic-{extent}.png", pixmap, "")
     del pixmap
     window.settings.set("screen", "window")
     assert window.controller.show()
     player = window.controller.window
     assert player is not None
-    player.resize(1920, 1080)
+    player.resize(*output)
     app.processEvents()
-    scene.calibrate(DisplayGeometry(1920, 90))
+    actual_output = (player.canvas.width(), player.canvas.height())
+    if actual_output != output:
+        raise RuntimeError(
+            f"Requested output {output}, but Qt created {actual_output}. "
+            "Use QT_QPA_PLATFORM=offscreen for outputs larger than the desktop."
+        )
+    scene.calibrate(geometry)
     scene.set_fog(True)
     scene.set_brush_hardness(50 if soft_fog else 100)
     if with_overlays:
         for i in range(100):
             scene.add_overlay(Overlay(f"sample-{i}", Sample(i)))
+    placed = place_shapes(scene, shapes) if shapes else 0
+    assert placed == shapes, f"Placed {placed} of {shapes} shapes."
     samples: list[float] = []
     for i in range(count + 10):
         start = time.perf_counter()
@@ -115,6 +162,7 @@ def measure(
         "output": [player.canvas.width(), player.canvas.height()],
         "preview": [window.preview.width(), window.preview.height()],
         "overlays": 100 if with_overlays else 0,
+        "shapes": placed,
         "brush_hardness": scene.brush_hardness,
         "cycles": count,
         "warmup": 10,
@@ -145,6 +193,10 @@ def main() -> None:
         overlays = measure(window, app, 4096, args.cycles, with_overlays=True)
         soft = measure(window, app, 4096, args.cycles, soft_fog=True)
         stress = measure(window, app, 6144, args.cycles)
+        typical = measure(window, app, 4096, args.cycles, shapes=TYPICAL_SHAPES)
+        capped = measure(window, app, 4096, args.cycles, shapes=MAX_SHAPES)
+        uhd_base = measure(window, app, 4096, args.cycles, output=UHD)
+        uhd_capped = measure(window, app, 4096, args.cycles, shapes=MAX_SHAPES, output=UHD)
         result = {
             "environment": {
                 "python": platform.python_version(),
@@ -158,7 +210,14 @@ def main() -> None:
             "mixed_overlays": overlays,
             "soft_fog": soft,
             "stress": stress,
+            "shapes_typical": typical,
+            "shapes_cap": capped,
+            "uhd_base": uhd_base,
+            "uhd_shapes_cap": uhd_capped,
             "base_target_passed": all(float(str(row["p95_ms"])) <= 33.3 for row in rows),
+            "shapes_target_passed": all(
+                float(str(row["p95_ms"])) <= 33.3 for row in (typical, capped)
+            ),
             "hardware_acceptance": "pending actual laptop and TV",
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)

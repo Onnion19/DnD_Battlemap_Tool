@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from .. import model as bm
 from ..controller import Controller
 from ..settings import MAX_GRID_WIDTH, MIN_GRID_WIDTH
+from .color_dialog import ColorPicker
 from .widgets import SliderField
 
 
@@ -32,7 +33,7 @@ class GridPanel(QGroupBox):
         self.session = session = controller.session
         self.settings = session.settings
         self.buttons: dict[str, QPushButton] = {}
-        self.color_dialog: QColorDialog | None = None
+        self.picker = ColorPicker(self)
         layout = QVBoxLayout(self)
         layout.addLayout(
             self._button_row(
@@ -110,28 +111,22 @@ class GridPanel(QGroupBox):
     def choose_color(self) -> None:
         """Modal picker that previews live on the player display; Cancel restores."""
         original = QColor(self.settings.grid_color())
-        dialog = QColorDialog(original, self)
-        dialog.setWindowTitle("Grid color")
-        # The native Windows picker does not report changes until it closes.
-        dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog)
-        self.color_dialog = dialog
 
         def with_grid_alpha(color: QColor) -> QColor:
             color = QColor(color)
             color.setAlpha(original.alpha())
             return color
 
-        dialog.currentColorChanged.connect(lambda color: self.preview_color(with_grid_alpha(color)))
-        try:
-            accepted = dialog.exec() == QColorDialog.DialogCode.Accepted
-            chosen = dialog.selectedColor()
-        finally:
-            self.color_dialog = None
-            dialog.deleteLater()
-        if accepted and chosen.isValid():
+        chosen = self.picker.pick(
+            "Grid color", original, lambda color: self.preview_color(with_grid_alpha(color))
+        )
+        if chosen is not None:
             self.apply_color(with_grid_alpha(chosen))
-        else:
-            self.preview_color(original)
+
+    @property
+    def color_dialog(self) -> QColorDialog | None:
+        """The open picker, for tests that drive it."""
+        return self.picker.dialog
 
     def preview_color(self, color: QColor) -> None:
         """Shows ``color`` on the player grid without saving it."""

@@ -20,11 +20,14 @@ from PySide6.QtWidgets import (
 from .controller import Controller
 from .session import MapSession
 from .settings import QtStore, Settings, Store
+from .shapes import is_shape_tool
 from .ui.display_panel import DisplayPanel
 from .ui.fog_panel import BRUSH_MAX, BRUSH_MIN, FogPanel
 from .ui.grid_panel import GridPanel
+from .ui.help_dialog import HelpDialog
 from .ui.library_panel import ROLE, LibraryPanel
 from .ui.presentation_panel import PresentationPanel
+from .ui.shape_panel import ShapePanel
 from .ui.toolbar import TOOLS, tool_icon
 from .ui.tutorial import Tutorial
 from .ui.widgets import SliderField
@@ -43,8 +46,8 @@ HELP_TEXT = (
     "must measure 25.4 cm (within 2 mm after calibration).\n\n"
     "Player keys: +/- zoom, [/] cells, arrows pan, F fit, G grid, Esc close. "
     "Mouse drag pans; wheel zooms.\n\n"
-    "DM preview toolbar: Pan, Brush add fog, Brush remove fog. Left button uses "
-    "the selected tool; right-drag always pans.\n\n"
+    "DM preview toolbar: Pan, Add fog and Remove fog, then the shape tools. The left "
+    "button uses the selected tool; right-drag always pans.\n\n"
     "Fog is temporary and discarded on close/replacement/exit. DM opacity does "
     "not affect players. Inside the inner radius the brush is hard and sets the "
     "inner target opacity. Between the inner and outer radius it fades with a "
@@ -52,11 +55,20 @@ HELP_TEXT = (
     "targets give one soft brush; e.g. Remove fog inner 0% and outer 50% gives a clear "
     "core with a soft dim ring. Opacity: 0% clear, 50% dim, 100% black. Remove fog "
     "only reduces fog and Add fog only increases it.\n\n"
+    "Shapes are available while the map is shown. Circle: click a cell for the center, "
+    "then move out and click to set the radius; the diameter is always a whole number "
+    "of cells, so a circle fits inside one cell. Square: click one corner, then the "
+    "opposite corner, both on grid lines; hold Shift for an exact square. Dragging "
+    "from the first point places a shape in one gesture. A new shape stays selected: "
+    "Select clicks and drags it (whole cells), Edit size redraws it, Del removes it, "
+    "and the Shapes panel sets its border width, colors and interior opacity. Esc "
+    "steps back from a half-drawn shape. Remove all shapes has no undo. Shapes show "
+    "on the player display and are discarded when the map changes or closes.\n\n"
     "Disconnection hides output; Show is required again.\n\n"
     "Help > Replay tutorial walks through every feature step by step. "
     "Battlemap > Reset settings to defaults forgets all saved preferences.\n\n"
-    "Overlay architecture is available to developers; this release has no "
-    "effect/text creation tools."
+    "Overlay architecture is available to developers (see the README); this release "
+    "draws circles and squares and has no text or area-effect tools."
 )
 
 
@@ -76,8 +88,11 @@ class MainWindow(QMainWindow):
         self.controller = Controller(self.session, self.preview, self, self.report)
         self.tutorial: Tutorial | None = None
         self._settings_reset = False
+        self._last_tool = self.session.tool
+        self._last_shape: str | None = None
         self._build()
         self.session.changed.connect(self.sync)
+        self.session.shapes.changed.connect(self.sync)
         self.sync()
         if restore:
             geometry = self.settings.window_geometry()
@@ -96,12 +111,19 @@ class MainWindow(QMainWindow):
         self.display_panel = DisplayPanel(self.controller)
         self.grid_panel = GridPanel(self.controller)
         self.fog_panel = FogPanel(self.session)
+        self.shape_panel = ShapePanel(self.session)
         self.presentation_panel = PresentationPanel(self.controller)
         self._alias_widgets()
 
         controls = QWidget()
         controls_layout = QVBoxLayout(controls)
-        for panel in (self.library_panel, self.display_panel, self.grid_panel, self.fog_panel):
+        for panel in (
+            self.library_panel,
+            self.display_panel,
+            self.grid_panel,
+            self.fog_panel,
+            self.shape_panel,
+        ):
             controls_layout.addWidget(panel)
         controls_layout.addStretch()
         self.controls_scroll = QScrollArea()
@@ -172,7 +194,9 @@ class MainWindow(QMainWindow):
         self.tool_actions = presentation.tool_bar.actions_by_tool
 
     def show_help(self) -> None:
-        QMessageBox.information(self, "Battlemap Manager", HELP_TEXT)
+        dialog = HelpDialog(HELP_TEXT, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def confirm(self, title: str, text: str) -> bool:
         answer = QMessageBox.question(
@@ -241,17 +265,39 @@ class MainWindow(QMainWindow):
     def set_tool(self, tool: str) -> None:
         self.tool_bar.set_tool(tool)
 
+    def reveal(self, widget: QWidget) -> bool:
+        """Scrolls the controls column to ``widget`` if it lives there; says whether it did."""
+        scroll = self.controls_scroll
+        controls = scroll.widget()
+        if controls is None or not controls.isAncestorOf(widget):
+            return False
+        horizontal = scroll.horizontalScrollBar().value()
+        scroll.ensureWidgetVisible(widget, 0, 30)
+        scroll.horizontalScrollBar().setValue(horizontal)
+        return True
+
+    def _reveal_shapes(self) -> None:
+        """Brings the Shapes panel into view when a shape tool or a shape was just chosen."""
+        tool, shape = self.session.tool, self.session.shapes.selected_id
+        chose_tool = tool != self._last_tool and is_shape_tool(tool)
+        chose_shape = shape is not None and shape != self._last_shape
+        self._last_tool, self._last_shape = tool, shape
+        if chose_tool or chose_shape:
+            self.reveal(self.shape_panel)
+
     def sync(self) -> None:
         ready = self.session.view is not None
         ruler = self.controller.ruler
         editing = ready and not ruler
         self.grid_panel.sync(editing)
         self.fog_panel.sync(editing)
+        self.shape_panel.sync(editing)
         self.presentation_panel.sync(ready, ruler)
         self.grid_action.setEnabled(editing)
         self.grid_action.blockSignals(True)
         self.grid_action.setChecked(bool(self.session.view and self.session.view.grid))
         self.grid_action.blockSignals(False)
+        self._reveal_shapes()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._settings_reset:

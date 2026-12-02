@@ -395,6 +395,8 @@ animation or frame-rate guarantee is made.
 
 ### Verified development results
 
+- Version 0.7.0 adds grid-snapped circles and squares with editable styles and
+  collapsible control panels; **664 tests** pass.
 - Version 0.6.0 adds a first-run guided tutorial (Help > Replay tutorial), live grid color
   preview with Cancel restore, adjustable grid line width, grid opacity slider,
   Reset settings to defaults, and the DM window split

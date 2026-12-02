@@ -33,6 +33,7 @@ def draw(
     dx: float = 0,
     dy: float = 0,
     audience: Audience = Audience.PLAYERS,
+    turns: int = 0,
     opacity: float = 1,
     composition: QPainter.CompositionMode = QPainter.CompositionMode.CompositionMode_SourceOver,
 ) -> QImage:
@@ -49,7 +50,10 @@ def draw(
     painter = QPainter(image)
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setTransform(QTransform(scale, 0, 0, scale, 80 + dx, 70 + dy))
+        ox, oy = (80, 70) if turns == 0 else (200, 150)
+        transform = QTransform(scale, 0, 0, scale, ox + dx, oy + dy)
+        transform.rotate(turns * 90)
+        painter.setTransform(transform)
         painter.setOpacity(opacity)
         painter.setCompositionMode(composition)
         shape.draw(painter, context)
@@ -62,19 +66,21 @@ def draw(
 @pytest.mark.parametrize("ratio", [1, 1.5, 2])
 @pytest.mark.parametrize("audience", list(Audience))
 @pytest.mark.parametrize("border", [0, 3, 20])
+@pytest.mark.parametrize("turns", range(4))
 def test_rasters_match_direct_paths_at_fractional_positions(
     cls: type[GenericShape],
     ratio: float,
     audience: Audience,
     border: float,
+    turns: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     shape = example(cls, border)
     for x, y in ((0.0, 0.0), (0.25, -0.375), (-1.5, 2.75)):
-        cached = draw(shape, ratio=ratio, dx=x, dy=y, audience=audience)
+        cached = draw(shape, ratio=ratio, dx=x, dy=y, audience=audience, turns=turns)
         with monkeypatch.context() as patch:
             patch.setattr("battlemap_manager.shapes.base.MAX_RASTER_BYTES", 0)
-            direct = draw(shape, ratio=ratio, dx=x, dy=y, audience=audience)
+            direct = draw(shape, ratio=ratio, dx=x, dy=y, audience=audience, turns=turns)
         a = np.frombuffer(cached.constBits(), dtype=np.uint8).astype(np.int16)
         b = np.frombuffer(direct.constBits(), dtype=np.uint8).astype(np.int16)
         # Localizing the path may change Qt's antialiasing rounding, not its coverage.
@@ -83,8 +89,9 @@ def test_rasters_match_direct_paths_at_fractional_positions(
 
 @EVERY_KIND
 @pytest.mark.parametrize("ratio", [1, 1.5, 2])
+@pytest.mark.parametrize("turns", range(4))
 def test_repeated_frames_and_physical_pixel_pans_reuse_the_raster(
-    cls: type[GenericShape], ratio: float, monkeypatch: pytest.MonkeyPatch
+    cls: type[GenericShape], ratio: float, turns: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[QTransform] = []
     original = QPainter.drawPath
@@ -95,12 +102,12 @@ def test_repeated_frames_and_physical_pixel_pans_reuse_the_raster(
 
     monkeypatch.setattr(QPainter, "drawPath", record)
     shape = cls.sample().translated(1.5, 1.5)
-    first = draw(shape, ratio=ratio)
-    assert draw(shape, ratio=ratio) == first
-    draw(shape, ratio=ratio, dx=10 / ratio, dy=-6 / ratio)
+    first = draw(shape, ratio=ratio, turns=turns)
+    assert draw(shape, ratio=ratio, turns=turns) == first
+    draw(shape, ratio=ratio, dx=10 / ratio, dy=-6 / ratio, turns=turns)
     assert len(calls) == 1
     assert calls[0].isIdentity()
-    draw(shape, ratio=ratio, dx=0.25 / ratio)
+    draw(shape, ratio=ratio, dx=0.25 / ratio, turns=turns)
     assert len(calls) == 2
 
 
@@ -178,3 +185,20 @@ def test_raster_allocation_failure_is_explicit(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(RuntimeError, match="Shape raster allocation failed"):
         draw(shape)
     assert not shape._rasters
+
+
+@EVERY_KIND
+def test_switching_orientations_never_reuses_a_different_orientation(
+    cls: type[GenericShape], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shape = example(cls)
+    for turns in [0, 1, 2, 3] * 3:
+        cached = draw(shape, scale=20, ratio=1.5, turns=turns)
+        with monkeypatch.context() as patch:
+            patch.setattr("battlemap_manager.shapes.base.MAX_RASTER_BYTES", 0)
+            direct = draw(shape, scale=20, ratio=1.5, turns=turns)
+        a = np.frombuffer(cached.constBits(), dtype=np.uint8).astype(np.int16)
+        b = np.frombuffer(direct.constBits(), dtype=np.uint8).astype(np.int16)
+        assert np.abs(a - b).max() <= 2
+        assert len(shape._rasters) <= MAX_RASTERS
+    assert len(shape._rasters) == 4

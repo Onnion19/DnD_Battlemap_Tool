@@ -110,6 +110,7 @@ hits these bounds, an explicit notice appears, and the cm readout shows the actu
 bounded size. Custom view spacing is saved in cm, not stale logical pixels.
 
 **Grid offset X / Y** sliders (with exact number boxes) shift the grid right/down
+along the original map axes, which rotate with the map,
 from 0 to one full cell, to line it up with squares drawn on the map. Defaults are
 0. The offset is stored as a fraction of a cell, so it is kept when cell size
 changes and saved per map with the view. Grid-space overlays follow the offset.
@@ -136,8 +137,52 @@ namespace (Windows registry, `HKEY_CURRENT_USER\Software\BattlemapManager`).
 them (including per-map views and the tutorial flag; map files are untouched) and
 closes the application; start it again to use the defaults. Folder, screen, picture width, grid color/opacity/line
 width,
-window geometry, collapsed panels and per-folder/per-map view are remembered. No campaign settings
+window geometry, collapsed panels, DM preview mode, the last export folder and per-folder/per-map view are remembered. No campaign settings
 are imported.
+
+## Map rotation and DM preview
+
+The two curved-arrow toolbar buttons rotate the player map **90 degrees clockwise
+or counterclockwise**, together with its grid, offsets, fog and shapes. They work
+both while preparing privately and while casting, but not on the calibration ruler.
+Rotation keeps the current zoom, physical cell size and central map point; near an
+edge, the view is repositioned only as needed to respect map boundaries.
+**Fit** fits the rotated map. Preparing a map, including the same map again, resets
+its rotation to zero; rotation is not saved.
+
+**Keep DM preview upright**, next to the preview, is checked by default. The DM map,
+fog, shapes and editing aids stay in the original orientation while the yellow
+outline tracks the rotated player viewport. Uncheck it to rotate the fitted
+overview with the players. This global preference is remembered across restarts
+and map preparations; changing it never changes the player view.
+
+The selected tool and placed shapes are kept. Rotating or switching preview mode
+cancels a half-drawn shape/resize or active drag, and ends any brush/pan gesture.
+Already-painted fog is retained. Images, fog masks and shape geometry are not
+repeatedly rotated or resampled; the scene uses shared coordinate transforms.
+
+## Export for offline play
+
+**Battlemap → Export map as PNG...** saves the prepared map as a PNG you can show
+later in any image viewer, without Battlemap Manager. It is available whenever a map
+is prepared, privately or while casting, but not on the calibration ruler.
+
+- The **whole map** is exported at its **original resolution**, turned with the
+  current rotation (a 90/270-degree turn swaps width and height). Zoom and pan do not
+  matter.
+- Layers match the player display: map, the grid (only if shown, in the player grid
+  color), the placed shapes, then the fog. **Include fog** in the export dialog is on
+  by default; hidden areas are black, as for players. It is unavailable while fog is
+  off.
+- Grid lines and shape borders keep the thickness they have on the player display
+  relative to the map (a 1 px grid stays one image pixel). DM-only marks such as the
+  yellow outline, selection and snap aids are never exported.
+- The PNG resolution metadata makes one grid cell one inch, for viewers and printers
+  that honour it.
+- The file name defaults to `<map>-export.png` in the last export folder (else the
+  map's folder). The original map file is never overwritten and a failed export
+  leaves no partial file. Very large maps need memory for one full-size image (four
+  bytes per pixel) plus the shapes layer.
 
 ## Shapes
 
@@ -191,7 +236,8 @@ the shapes until Show publishes again.
 `src/battlemap_manager/ui/`: `library_panel.py` (maps folder),
 `display_panel.py` (screen and calibration), `grid_panel.py` (zoom, grid, offset),
 `fog_panel.py` (fog and brushes), `shape_panel.py` (shape style),
-`presentation_panel.py` and `toolbar.py` (Show, tools, preview), `widgets.py`
+`presentation_panel.py` and `toolbar.py` (Show, tools, preview), `export_dialog.py`
+(Export map as PNG flow), `widgets.py`
 (`SliderField`), `color_dialog.py` (live-preview color picker), `help_dialog.py`
 (scrolling help) and `tutorial.py` (guided tour; add a `Step` to `build_steps` for new
 features).
@@ -230,11 +276,16 @@ entry = Overlay("example-mark", ExampleMark(), space=Space.GRID)
 session.add_overlay(entry)
 ```
 
-- MAP: original-image pixels, pans/scales with the image.
+- MAP: original-image pixels, pans/scales/rotates with the image on the player display.
 - GRID: cells anchored to the image top-left, keeps physical size under image zoom,
-  including when grid lines are hidden. The preview projects via the player view.
-- VIEWPORT: target-local logical pixels, unaffected by pan/zoom. The fitted preview
+  including when grid lines are hidden. Its local axes and offsets rotate with the map.
+  The preview projects using the player cell-to-image scale and its chosen orientation.
+- VIEWPORT: target-local logical pixels, unaffected by pan/zoom/rotation. The fitted preview
   is not a pixel-identical mirror of the player's viewport.
+- `MapView.quarter_turns` is transient. `RenderContext` projects MAP and GRID with
+  that orientation for players, but uses zero for a pinned DM overview. Always use
+  the context inverse for input and `transform_scale()` for scale; `m11()` alone
+  becomes zero or negative when rotated.
 - PLAYERS elements appear in both views; DM elements never invoke their drawing
   callback on player output. Higher `order` draws later; insertion breaks ties.
 - Composition is map -> grid -> overlays -> fog. All scene overlays obey player
@@ -328,7 +379,8 @@ class DiamondShape(GenericShape):
   transform that draws the DM's selection outlines and the tool icon. Override
   `paint_anchor` to mark a placed anchor differently.
 - `register_shape` rejects a `kind` that is not a lowercase identifier, is already
-  registered or names a built-in tool (`pan`, `hide`, `reveal`, `select`, `edit`), a
+  registered or names a built-in tool/rotation command (`pan`, `hide`, `reveal`,
+  `select`, `edit`, `rotate_cw`, `rotate_ccw`), a
   missing `title` or `tip`, an abstract class and a class that is not a frozen
   dataclass.
 - `tests/test_shape_contract.py` runs the same checks against every registered kind
@@ -381,6 +433,14 @@ The development-machine offscreen run (200 cycles after 10 warmups, 4096-square 
 measured 17.4 ms p95 with 20 shapes and **23.2 ms p95 with 100 shapes at 1080p**;
 the 100-shape 4K stress row measured 65.8 ms p95. Working memory in the 1080p cap
 row was 225.5 MiB and returned to 73.5 MiB after closing the map.
+The rotation workload additionally measures a 4096 x 3072 map at all four
+orientations with both upright and following DM previews. The development run
+(200 cycles after 10 warmups, 1080p output, 816 x 465 preview) measured up to
+31.9 ms p95 with 20 shapes and 37.2 ms p95 with 100 shapes. The 100-shape rows
+at 90/270 degrees exceed the 33.3 ms target: `rotation_target_passed` is false.
+This shortfall is accepted for now (an occasional frame drop in that heavy case);
+the existing shape caches remain bounded and no additional map-raster cache has
+been introduced.
 Larger images are stress cases, not a hard application size cap; original-pixel
 fog uses four bytes per pixel (64 MiB at 4096 square), beyond image/output buffers.
 Soft/partial-opacity strokes use NumPy over only the affected image rows, with
@@ -395,6 +455,9 @@ animation or frame-rate guarantee is made.
 
 ### Verified development results
 
+- Unreleased rotation adds 90-degree toolbar commands and a remembered, default-on
+  upright DM preview option; **912 tests** pass at scale factors 1 and 1.5.
+  The 100-shape rotated frame-time shortfall is accepted, as documented above.
 - Version 0.7.0 adds grid-snapped circles and squares with editable styles and
   collapsible control panels; **664 tests** pass.
 - Version 0.6.0 adds a first-run guided tutorial (Help > Replay tutorial), live grid color

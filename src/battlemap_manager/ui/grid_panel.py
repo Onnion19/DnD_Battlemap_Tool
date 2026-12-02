@@ -89,7 +89,7 @@ class GridPanel(QGroupBox):
             spin.setSuffix(" px")
             spin.setToolTip(
                 f"Shift the grid {'right' if axis == 'x' else 'down'} to align it with the "
-                "map. 0 to one cell; saved per map."
+                "original map. These axes rotate with the map. 0 to one cell; saved per map."
             )
             spin.valueChanged.connect(self.set_grid_offset)
             self.offset_fields[axis] = SliderField(spin, 0, bm.MAX_CELL_PX)

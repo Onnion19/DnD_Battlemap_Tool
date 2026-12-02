@@ -115,13 +115,18 @@ def measure(
     soft_fog: bool = False,
     shapes: int = 0,
     output: tuple[int, int] = (1920, 1080),
+    quarter_turns: int = 0,
+    dm_preview_upright: bool = True,
+    image_height: int | None = None,
 ) -> dict[str, object]:
     scene = window.session
     geometry = DisplayGeometry(output[0], 90)
     window.controller.close_map()
-    pixmap = QPixmap(extent, extent)
+    height = extent if image_height is None else image_height
+    pixmap = QPixmap(extent, height)
     pixmap.fill(Qt.GlobalColor.darkRed)
     scene.calibrate(geometry)
+    scene.set_dm_preview_upright(dm_preview_upright)
     scene.prepare(f"synthetic-{extent}.png", pixmap, "")
     del pixmap
     window.settings.set("screen", "window")
@@ -137,6 +142,8 @@ def measure(
             "Use QT_QPA_PLATFORM=offscreen for outputs larger than the desktop."
         )
     scene.calibrate(geometry)
+    scene.rotate(quarter_turns)
+    assert scene.view is not None and scene.view.quarter_turns == quarter_turns
     scene.set_fog(True)
     scene.set_brush_hardness(50 if soft_fog else 100)
     if with_overlays:
@@ -150,7 +157,7 @@ def measure(
         scene.zoom(1 if i % 2 == 0 else -1)
         scene.pan(5 if i % 2 == 0 else -5, 0)
         scene.paint_fog(
-            (extent / 4, extent / 2), (extent * 3 / 4, extent / 2), 120, reveal=i % 2 == 0
+            (extent / 4, height / 2), (extent * 3 / 4, height / 2), 120, reveal=i % 2 == 0
         )
         player.canvas.grab()
         window.preview.grab()
@@ -158,17 +165,19 @@ def measure(
         if i >= 10:
             samples.append(elapsed)
     result: dict[str, object] = {
-        "image": [extent, extent],
+        "image": [extent, height],
         "output": [player.canvas.width(), player.canvas.height()],
         "preview": [window.preview.width(), window.preview.height()],
         "overlays": 100 if with_overlays else 0,
         "shapes": placed,
+        "quarter_turns": quarter_turns,
+        "dm_preview_upright": dm_preview_upright,
         "brush_hardness": scene.brush_hardness,
         "cycles": count,
         "warmup": 10,
         "median_ms": statistics.median(samples),
         "p95_ms": sorted(samples)[math.ceil(count * 0.95) - 1],
-        "fog_mask_mib": extent * extent * 4 / (1024 * 1024),
+        "fog_mask_mib": extent * height * 4 / (1024 * 1024),
         "process_working_mib": memory_mib(),
     }
     window.controller.close_map()
@@ -197,6 +206,21 @@ def main() -> None:
         capped = measure(window, app, 4096, args.cycles, shapes=MAX_SHAPES)
         uhd_base = measure(window, app, 4096, args.cycles, output=UHD)
         uhd_capped = measure(window, app, 4096, args.cycles, shapes=MAX_SHAPES, output=UHD)
+        rotations = [
+            measure(
+                window,
+                app,
+                4096,
+                args.cycles,
+                shapes=total,
+                quarter_turns=turns,
+                dm_preview_upright=upright,
+                image_height=3072,
+            )
+            for upright in (True, False)
+            for turns in range(4)
+            for total in (TYPICAL_SHAPES, MAX_SHAPES)
+        ]
         result = {
             "environment": {
                 "python": platform.python_version(),
@@ -214,10 +238,12 @@ def main() -> None:
             "shapes_cap": capped,
             "uhd_base": uhd_base,
             "uhd_shapes_cap": uhd_capped,
+            "rotations": rotations,
             "base_target_passed": all(float(str(row["p95_ms"])) <= 33.3 for row in rows),
             "shapes_target_passed": all(
                 float(str(row["p95_ms"])) <= 33.3 for row in (typical, capped)
             ),
+            "rotation_target_passed": all(float(str(row["p95_ms"])) <= 33.3 for row in rotations),
             "hardware_acceptance": "pending actual laptop and TV",
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)

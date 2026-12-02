@@ -57,13 +57,28 @@ class MapView:
     # Grid phase as a fraction of one cell, so it survives cell-size changes.
     grid_offset_x: float = 0.0
     grid_offset_y: float = 0.0
+    quarter_turns: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.quarter_turns) is not int or not 0 <= self.quarter_turns < 4:
+            raise ValueError("Orientation must be an integer from zero to three quarter turns.")
+
+
+def rotate_vector(x: float, y: float, turns: int) -> tuple[float, float]:
+    """Clockwise quarter turns in downward-positive screen coordinates."""
+    return ((x, y), (-y, x), (-x, -y), (y, -x))[turns % 4]
+
+
+def oriented_size(size: Size, turns: int) -> Size:
+    return Size(size.height, size.width) if turns % 2 else size
 
 
 def clamp_offset(value: float) -> float:
     return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
 
 
-def fit_zoom(image: Size, viewport: Size) -> float:
+def fit_zoom(image: Size, viewport: Size, turns: int = 0) -> float:
+    image = oriented_size(image, turns)
     if min(image.width, image.height) <= 0:
         return 1.0
     return min(
@@ -88,31 +103,62 @@ def clamp_view(view: MapView, image: Size, viewport: Size) -> MapView:
     zoom = min(MAX_ZOOM, max(MIN_ZOOM, view.zoom))
     if not math.isfinite(view.center_x) or not math.isfinite(view.center_y):
         view = replace(view, center_x=image.width / 2, center_y=image.height / 2)
+    local_viewport = oriented_size(viewport, view.quarter_turns)
     return replace(
         view,
         zoom=zoom,
         cell_px=clamp_cell(view.cell_px),
-        center_x=_clamp_axis(view.center_x, image.width, viewport.width, zoom),
-        center_y=_clamp_axis(view.center_y, image.height, viewport.height, zoom),
+        center_x=_clamp_axis(view.center_x, image.width, local_viewport.width, zoom),
+        center_y=_clamp_axis(view.center_y, image.height, local_viewport.height, zoom),
         grid_offset_x=clamp_offset(view.grid_offset_x),
         grid_offset_y=clamp_offset(view.grid_offset_y),
     )
 
 
 def image_origin(view: MapView, viewport: Size) -> tuple[float, float]:
-    return (
-        viewport.width / 2 - view.center_x * view.zoom,
-        viewport.height / 2 - view.center_y * view.zoom,
+    return map_to_view(view, viewport, 0, 0)
+
+
+def map_to_view(view: MapView, viewport: Size, x: float, y: float) -> tuple[float, float]:
+    dx, dy = rotate_vector(x - view.center_x, y - view.center_y, view.quarter_turns)
+    return viewport.width / 2 + dx * view.zoom, viewport.height / 2 + dy * view.zoom
+
+
+def view_to_map(view: MapView, viewport: Size, x: float, y: float) -> tuple[float, float]:
+    dx, dy = rotate_vector(
+        (x - viewport.width / 2) / view.zoom,
+        (y - viewport.height / 2) / view.zoom,
+        -view.quarter_turns,
+    )
+    return view.center_x + dx, view.center_y + dy
+
+
+def overview_view(view: MapView, image: Size, viewport: Size, upright: bool) -> MapView:
+    turns = 0 if upright else view.quarter_turns
+    extent = oriented_size(image, turns)
+    return replace(
+        view,
+        zoom=min(viewport.width / extent.width, viewport.height / extent.height),
+        center_x=image.width / 2,
+        center_y=image.height / 2,
+        quarter_turns=turns,
     )
 
 
+def image_bounds(view: MapView, image: Size, viewport: Size) -> tuple[float, float, float, float]:
+    points = (map_to_view(view, viewport, x, y) for x, y in ((0, 0), (image.width, image.height)))
+    a, b = points
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+
+
 def visible_rect(view: MapView, image: Size, viewport: Size) -> tuple[float, float, float, float]:
-    ox, oy = image_origin(view, viewport)
+    a = view_to_map(view, viewport, 0, 0)
+    b = view_to_map(view, viewport, viewport.width, viewport.height)
     return (
-        max(0.0, -ox / view.zoom),
-        max(0.0, -oy / view.zoom),
-        min(image.width, (viewport.width - ox) / view.zoom),
-        min(image.height, (viewport.height - oy) / view.zoom),
+        max(0.0, min(a[0], b[0])),
+        max(0.0, min(a[1], b[1])),
+        min(image.width, max(a[0], b[0])),
+        min(image.height, max(a[1], b[1])),
     )
 
 
@@ -121,11 +167,14 @@ def zoom_at(
 ) -> MapView:
     if not math.isfinite(factor) or factor <= 0:
         raise ValueError("Zoom factor must be finite and positive.")
-    ox, oy = image_origin(view, viewport)
-    px, py = (anchor[0] - ox) / view.zoom, (anchor[1] - oy) / view.zoom
+    px, py = view_to_map(view, viewport, *anchor)
     zoom = min(MAX_ZOOM, max(MIN_ZOOM, view.zoom * factor))
-    cx = (viewport.width / 2 - anchor[0]) / zoom + px
-    cy = (viewport.height / 2 - anchor[1]) / zoom + py
+    dx, dy = rotate_vector(
+        (viewport.width / 2 - anchor[0]) / zoom,
+        (viewport.height / 2 - anchor[1]) / zoom,
+        -view.quarter_turns,
+    )
+    cx, cy = px + dx, py + dy
     return clamp_view(replace(view, zoom=zoom, center_x=cx, center_y=cy), image, viewport)
 
 
@@ -136,6 +185,7 @@ def step_zoom(view: MapView, steps: int, image: Size, viewport: Size) -> MapView
 
 
 def pan(view: MapView, dx: float, dy: float, image: Size, viewport: Size) -> MapView:
+    dx, dy = rotate_vector(dx, dy, -view.quarter_turns)
     return clamp_view(
         replace(
             view, center_x=view.center_x - dx / view.zoom, center_y=view.center_y - dy / view.zoom
@@ -151,7 +201,18 @@ def center_on(view: MapView, x: float, y: float, image: Size, viewport: Size) ->
 
 def fit(view: MapView, image: Size, viewport: Size) -> MapView:
     return replace(
-        view, zoom=fit_zoom(image, viewport), center_x=image.width / 2, center_y=image.height / 2
+        view,
+        zoom=fit_zoom(image, viewport, view.quarter_turns),
+        center_x=image.width / 2,
+        center_y=image.height / 2,
+    )
+
+
+def rotate(view: MapView, steps: int, image: Size, viewport: Size) -> MapView:
+    if type(steps) is not int:
+        raise ValueError("Rotation steps must be an integer.")
+    return clamp_view(
+        replace(view, quarter_turns=(view.quarter_turns + steps) % 4), image, viewport
     )
 
 
@@ -176,7 +237,10 @@ def set_grid_offset(view: MapView, x_px: float, y_px: float) -> MapView:
 
 def grid_origin(view: MapView, viewport: Size) -> tuple[float, float]:
     ox, oy = image_origin(view, viewport)
-    return ox + view.grid_offset_x * view.cell_px, oy + view.grid_offset_y * view.cell_px
+    dx, dy = rotate_vector(
+        view.grid_offset_x * view.cell_px, view.grid_offset_y * view.cell_px, view.quarter_turns
+    )
+    return ox + dx, oy + dy
 
 
 def preview_point(x: float, y: float, image: Size, viewport: Size) -> tuple[float, float] | None:
@@ -196,10 +260,9 @@ class GridLines:
 
 
 def grid_lines(view: MapView, image: Size, viewport: Size) -> GridLines:
-    ox, oy = image_origin(view, viewport)
-    left, top = max(0.0, ox), max(0.0, oy)
-    right = min(viewport.width, ox + image.width * view.zoom)
-    bottom = min(viewport.height, oy + image.height * view.zoom)
+    il, it, ir, ib = image_bounds(view, image, viewport)
+    left, top = max(0.0, il), max(0.0, it)
+    right, bottom = min(viewport.width, ir), min(viewport.height, ib)
     if not view.grid or right <= left or bottom <= top:
         return GridLines((), (), (0, 0, 0, 0))
 

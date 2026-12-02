@@ -13,7 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 
 from ..model import Size
-from ..overlays import RenderContext, Space
+from ..overlays import RenderContext, Space, transform_scale
 from .base import GenericShape
 from .grid import image_cells_rect
 
@@ -36,7 +36,7 @@ def paint_aids(
     if not session.shared or (kind is None and selected is None):
         return
     transform = context.transform(Space.GRID)
-    px = 1 / transform.m11()  # One screen pixel, in cells.
+    px = 1 / transform_scale(transform)  # One screen pixel, in cells.
     painter.save()
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

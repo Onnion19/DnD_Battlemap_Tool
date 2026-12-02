@@ -44,10 +44,12 @@ def new_fog_mask(width: int, height: int) -> QImage:
 class MapSession(QObject):
     changed = Signal()
     error = Signal(str)
+    projection_changed = Signal()
 
     def __init__(self, settings: Settings, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.dm_preview_upright = settings.dm_preview_upright()
         self.folder_key = ""
         self.path: str | None = None
         self.pixmap: QPixmap | None = None
@@ -198,7 +200,7 @@ class MapSession(QObject):
         self.viewport = size
         if self.view is not None:
             self.view = (
-                bm.initial_view(self.image, size, self.view.cell_px)
+                bm.fit(self.view, self.image, size)
                 if self._pristine
                 else bm.clamp_view(self.view, self.image, size)
             )
@@ -246,6 +248,28 @@ class MapSession(QObject):
     def fit(self) -> None:
         if self.view is not None:
             self._apply(bm.fit(self.view, self.image, self.viewport))
+
+    def _cancel_projection_gestures(self) -> None:
+        if self.shapes.pending:
+            self.shapes.cancel()
+        self.shapes.leave()
+        self.shapes.set_constrain(False)
+        self.projection_changed.emit()
+
+    def rotate(self, steps: int) -> None:
+        if self.view is not None:
+            view = bm.rotate(self.view, steps, self.image, self.viewport)
+            if view != self.view:
+                self._cancel_projection_gestures()
+                self._apply(view)
+
+    def set_dm_preview_upright(self, upright: bool) -> None:
+        if upright == self.dm_preview_upright:
+            return
+        if self.settings.set("dm_preview_upright", "1" if upright else "0"):
+            self._cancel_projection_gestures()
+            self.dm_preview_upright = upright
+            self.changed.emit()
 
     def cell(self, steps: int) -> None:
         if self.view is not None:

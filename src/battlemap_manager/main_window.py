@@ -24,6 +24,7 @@ from .session import MapSession
 from .settings import QtStore, Settings, Store
 from .shapes import is_shape_tool
 from .ui.display_panel import DisplayPanel
+from .ui.export_dialog import Exporter
 from .ui.fog_panel import BRUSH_MAX, BRUSH_MIN, FogPanel
 from .ui.grid_panel import GridPanel
 from .ui.help_dialog import HelpDialog
@@ -50,6 +51,17 @@ HELP_TEXT = (
     "Mouse drag pans; wheel zooms.\n\n"
     "DM preview toolbar: Pan, Add fog and Remove fog, then the shape tools. The left "
     "button uses the selected tool; right-drag always pans.\n\n"
+    "The curved arrows rotate the map, fog, grid and shapes 90 degrees clockwise or "
+    "counterclockwise without changing zoom or physical cell size. Fit fits the rotated "
+    "map. Grid offsets use map-local X/Y axes and rotate with it. Preparing a map resets "
+    "rotation. Keep DM preview upright is on by default: the DM map stays upright and "
+    "the yellow outline follows the player view. Uncheck it to rotate with the players. "
+    "This preference is remembered and never changes the player view.\n\n"
+    "Battlemap > Export map as PNG saves the whole map at its original resolution in the "
+    "current rotation, with the grid (if shown) and shapes drawn as players see them and, "
+    "optionally, the fog. Zoom and pan do not matter. The PNG records one grid cell per "
+    "inch for viewers and printers that use it. The original map file is never "
+    "overwritten. Show the PNG offline in any image viewer.\n\n"
     "Fog is temporary and discarded on close/replacement/exit. DM opacity does "
     "not affect players. Inside the inner radius the brush is hard and sets the "
     "inner target opacity. Between the inner and outer radius it fades with a "
@@ -91,6 +103,7 @@ class MainWindow(QMainWindow):
         self.session.error.connect(self.report)
         self.preview = MapPreview(self.session)
         self.controller = Controller(self.session, self.preview, self, self.report)
+        self.exporter = Exporter(self.controller, self, self.report)
         self.tutorial: Tutorial | None = None
         self._settings_reset = False
         self._last_tool = self.session.tool
@@ -154,6 +167,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         menu = self.menuBar().addMenu("&Battlemap")
+        self.battlemap_menu = menu
         for label, menu_action in (
             ("Choose maps folder...", self.library_panel.choose_folder),
             ("Prepare selected map", self.library_panel.prepare_selected),
@@ -162,6 +176,11 @@ class MainWindow(QMainWindow):
         ):
             entry = menu.addAction(label)
             entry.triggered.connect(menu_action)
+        self.export_action = menu.addAction("Export map as PNG...")
+        self.export_action.setToolTip(
+            "Save the whole map at its original resolution with grid, shapes and optional fog."
+        )
+        self.export_action.triggered.connect(self.exporter.run)
         self.grid_action = QAction("Show grid", self)
         self.grid_action.setCheckable(True)
         self.grid_action.setShortcut("Ctrl+G")
@@ -234,7 +253,8 @@ class MainWindow(QMainWindow):
         if not self.confirm(
             "Reset settings to defaults",
             "This forgets the maps folder, player screen, picture width, grid color, opacity "
-            "and line width, window size, collapsed panels, the zoom/cell size/grid offset "
+            "and line width, window size, collapsed panels, DM preview orientation preference, "
+            "the last export folder, the zoom/cell size/grid offset "
             "saved for each map, "
             "and shows the tutorial again on next start.\n\n"
             "Your map image files are not touched. The open map and its fog are closed and "
@@ -348,6 +368,7 @@ class MainWindow(QMainWindow):
         self.shape_panel.sync(editing)
         self.presentation_panel.sync(ready, ruler)
         self.grid_action.setEnabled(editing)
+        self.export_action.setEnabled(editing)
         self.grid_action.blockSignals(True)
         self.grid_action.setChecked(bool(self.session.view and self.session.view.grid))
         self.grid_action.blockSignals(False)

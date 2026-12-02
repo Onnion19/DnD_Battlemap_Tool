@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QToolBar
 
 from ..session import MapSession
 from ..shapes import SHAPE_TYPES, GenericShape
-from ..tools import EDIT, SELECT
+from ..tools import EDIT, ROTATE_CCW, ROTATE_CW, SELECT
 
 TOOLS = (
     ("pan", "Pan", "Pan: click or drag to recenter the image. Right-drag always pans."),
@@ -117,6 +117,20 @@ def _paint_clear(painter: QPainter, color: QColor) -> None:
     painter.drawLine(8, 56, 56, 8)
 
 
+def _paint_rotate(painter: QPainter, color: QColor, *, clockwise: bool) -> None:
+    if not clockwise:
+        painter.translate(64, 0)
+        painter.scale(-1, 1)
+    path = QPainterPath()
+    path.arcMoveTo(QRectF(12, 12, 40, 40), 90)
+    path.arcTo(QRectF(12, 12, 40, 40), 90, -270)
+    painter.drawPath(path)
+    arrow = QPainterPath(QPointF(4, 42))
+    arrow.lineTo(12, 32)
+    arrow.lineTo(21, 40)
+    painter.drawPath(arrow)
+
+
 def _paint_shape(painter: QPainter, color: QColor, shape: GenericShape) -> None:
     """Draws a kind's own sample geometry, so a new kind gets a matching icon for free."""
     side = ICON_SIZE - 2 * SHAPE_ICON_MARGIN
@@ -143,6 +157,8 @@ _PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
     EDIT: _paint_edit,
     "delete": _paint_delete,
     "clear": _paint_clear,
+    ROTATE_CW: partial(_paint_rotate, clockwise=True),
+    ROTATE_CCW: partial(_paint_rotate, clockwise=False),
 }
 
 
@@ -194,6 +210,19 @@ class ToolBar(QToolBar):
         self.delete_action.triggered.connect(self.delete_shape)
         self.clear_action = self._add_command("clear", "Remove all shapes", CLEAR_TIP)
         self.clear_action.triggered.connect(self.remove_shapes)
+        self.addSeparator()
+        self.rotate_ccw_action = self._add_command(
+            ROTATE_CCW,
+            "Rotate counterclockwise",
+            "Rotate the map, fog, grid and shapes 90 degrees counterclockwise.",
+        )
+        self.rotate_ccw_action.triggered.connect(lambda: session.rotate(-1))
+        self.rotate_cw_action = self._add_command(
+            ROTATE_CW,
+            "Rotate clockwise",
+            "Rotate the map, fog, grid and shapes 90 degrees clockwise.",
+        )
+        self.rotate_cw_action.triggered.connect(lambda: session.rotate(1))
 
     def _add_tool(self, key: str, name: str, tip: str) -> None:
         action = QAction(tool_icon(key, self._icon_color), name, self)
@@ -227,6 +256,8 @@ class ToolBar(QToolBar):
 
     def sync(self, enabled: bool) -> None:
         self.setEnabled(enabled)
+        self.rotate_cw_action.setEnabled(enabled)
+        self.rotate_ccw_action.setEnabled(enabled)
         session = self.session
         for key, action in self.actions_by_tool.items():
             action.setEnabled(session.tool_available(key))

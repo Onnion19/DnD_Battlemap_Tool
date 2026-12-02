@@ -24,6 +24,25 @@ def step_index(tutorial: Tutorial, title: str) -> int:
     return next(i for i, step in enumerate(tutorial.steps) if step.title == title)
 
 
+def test_rotation_step_waits_and_preview_mode_does_not_rotate_players(
+    window: MainWindow, app: QApplication
+) -> None:
+    window.controller.prepare("tavern.png")
+    tutorial = window.start_tutorial()
+    tutorial.go(step_index(tutorial, "Rotate the map"))
+    assert not tutorial.next_button.isEnabled()
+    window.tool_bar.rotate_cw_action.trigger()
+    tutorial.poll()
+    assert tutorial.next_button.isEnabled()
+    view = window.session.view
+    tutorial.go(step_index(tutorial, "DM preview orientation"))
+    app.processEvents()
+    assert tutorial.holes
+    window.presentation_panel.upright_check.click()
+    assert window.session.view is view and not window.session.dm_preview_upright
+    tutorial.finish()
+
+
 def select_map(window: MainWindow, path: str) -> None:
     iterator = QTreeWidgetItemIterator(window.tree)
     while (item := iterator.value()) is not None:

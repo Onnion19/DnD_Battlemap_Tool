@@ -8,7 +8,9 @@ HIDE = "hide"
 REVEAL = "reveal"
 SELECT = "select"
 EDIT = "edit"
+ROTATE_CW = "rotate_cw"
+ROTATE_CCW = "rotate_ccw"
 
 FOG_TOOLS = (HIDE, REVEAL)
-# Built-in tool names, which a shape kind may not reuse as its own tool key.
-RESERVED_TOOLS = frozenset({PAN, HIDE, REVEAL, SELECT, EDIT})
+# Built-in tool/rotation command names, which a shape kind may not reuse.
+RESERVED_TOOLS = frozenset({PAN, HIDE, REVEAL, SELECT, EDIT, ROTATE_CW, ROTATE_CCW})

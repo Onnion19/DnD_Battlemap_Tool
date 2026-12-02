@@ -189,7 +189,7 @@ class Settings:
                 if not math.isfinite(offset) or not 0 <= offset <= 1:
                     raise ValueError
                 offsets.append(float(offset))
-            return MapView(zoom, cm * geometry.px_per_cm, x, y, grid, *offsets)
+            return MapView(zoom, cm * geometry.px_per_cm, x, y, grid, offsets[0], offsets[1])
         except (ValueError, TypeError):
             self._warn(key, "Invalid saved map view; fitting the map.")
             return None
@@ -225,6 +225,13 @@ class Settings:
     def collapsed_panels(self) -> frozenset[str]:
         """Names of the control panels the user collapsed."""
         return frozenset(name for name in self.text("collapsed_panels").split(",") if name)
+
+    def dm_preview_upright(self) -> bool:
+        value = self.text("dm_preview_upright", "1")
+        if value not in ("0", "1"):
+            self._warn("dm_preview_upright", "Invalid preview mode; keeping the DM map upright.")
+            return True
+        return value == "1"
 
     def set_collapsed_panels(self, names: frozenset[str]) -> bool:
         return self.set("collapsed_panels", ",".join(sorted(names)))

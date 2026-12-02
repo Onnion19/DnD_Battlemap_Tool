@@ -23,7 +23,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
 
 from ..model import MIN_CELL_PX
-from ..overlays import Audience, RenderContext
+from ..overlays import Audience, RenderContext, transform_scale
 from ..tools import EDIT, RESERVED_TOOLS, SELECT
 
 MAX_BORDER_PX = 20.0
@@ -31,7 +31,7 @@ MAX_BORDER_PX = 20.0
 MIN_DM_BORDER_PX = 1.5
 MAX_RASTER_BYTES = 256 * 1024
 MAX_RASTERS = 4
-type RasterKey = tuple[float, float, float, float, float, int, int, int]
+type RasterKey = tuple[float, float, float, float, float, float, float, float, int, int, int]
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 _KIND = re.compile(r"[a-z][a-z0-9_]*")
 
@@ -150,7 +150,7 @@ class GenericShape(ABC):
     def draw(self, painter: QPainter, context: RenderContext) -> None:
         style = self.style
         transform = painter.transform()
-        scale = transform.m11()
+        scale = transform_scale(transform)
         painter.save()
         try:
             # Qt rasterizes a curve several times slower while the painter carries the scale of a
@@ -176,7 +176,8 @@ class GenericShape(ABC):
             painter.restore()
 
     def _paint_raster(self, painter: QPainter, transform: QTransform) -> None:
-        scale = transform.m11()
+        scale = transform_scale(transform)
+        a, b, c, d = transform.m11(), transform.m12(), transform.m21(), transform.m22()
         ratio = painter.deviceTransform().m11()
         width = painter.pen().widthF() if self.style.border_px else 0.0
         bounds = transform.mapRect(self.outline_bounds())
@@ -190,8 +191,10 @@ class GenericShape(ABC):
             w * h * 4 > MAX_RASTER_BYTES
             or painter.opacity() != 1
             or painter.compositionMode() != QPainter.CompositionMode.CompositionMode_SourceOver
-            or transform.type().value > QTransform.TransformationType.TxScale.value
-            or scale != transform.m22()
+            or not transform.isAffine()
+            or a != d
+            or b != -c
+            or (a != 0 and b != 0)
             or scale <= 0
         ):
             painter.drawPath(transform.map(self.path()))
@@ -200,7 +203,10 @@ class GenericShape(ABC):
         dx, dy = transform.dx() - origin.x(), transform.dy() - origin.y()
         # Ignore sub-nanopixel roundoff from integer-pixel pans, but preserve subpixel coverage.
         key = (
-            scale,
+            a,
+            b,
+            c,
+            d,
             width,
             ratio,
             round(dx, 9),
@@ -223,7 +229,7 @@ class GenericShape(ABC):
                 target.setRenderHints(painter.renderHints())
                 target.setPen(painter.pen())
                 target.setBrush(painter.brush())
-                local = QTransform(scale, 0, 0, scale, dx, dy)
+                local = QTransform(a, b, c, d, dx, dy)
                 target.drawPath(local.map(self.path()))
             finally:
                 target.end()

@@ -21,7 +21,15 @@ from PySide6.QtGui import (
     QShortcut,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..tools import FOG_TOOLS, PAN
 
@@ -139,8 +147,11 @@ def build_steps(window: MainWindow) -> list[Step]:
         return check
 
     def help_menu() -> list[Target]:
+        return menu_title(window.help_menu)
+
+    def menu_title(menu: QMenu) -> list[Target]:
         bar = window.menuBar()
-        rect = bar.actionGeometry(window.help_menu.menuAction())
+        rect = bar.actionGeometry(menu.menuAction())
         return [QRect(bar.mapTo(window, rect.topLeft()), rect.size())]
 
     return [
@@ -222,6 +233,29 @@ def build_steps(window: MainWindow) -> list[Step]:
             needs_map=True,
         ),
         Step(
+            "Rotate the map",
+            "The curved arrows rotate the map, fog, grid and shapes together by 90 degrees "
+            "clockwise or counterclockwise, before or during casting. Zoom and physical cell "
+            "size stay the same; Fit fits the rotated map. Preparing a map resets rotation.",
+            lambda: [
+                *button_of(tools.rotate_ccw_action),
+                *button_of(tools.rotate_cw_action),
+            ],
+            "rotate the map in either direction",
+            lambda before: session.view is not None and session.view.quarter_turns != before,
+            lambda: None if session.view is None else session.view.quarter_turns,
+            needs_map=True,
+        ),
+        Step(
+            "DM preview orientation",
+            "Keep DM preview upright is checked by default: your map stays upright while "
+            "the yellow outline tracks the rotated player view. Uncheck it to rotate the "
+            "preview with the players. Your choice is remembered; switching it never "
+            "changes the player view.",
+            lambda: [presentation.upright_check],
+            needs_map=True,
+        ),
+        Step(
             "Pan",
             "With the Pan tool selected, click or drag on the preview to move what the "
             "players see. The yellow rectangle follows.",
@@ -250,7 +284,8 @@ def build_steps(window: MainWindow) -> list[Step]:
         Step(
             "Grid offset",
             "If the grid lines do not match squares painted on the map, slide Grid offset X "
-            "and Y (0 up to one cell) until they line up. Offsets are saved per map.",
+            "and Y (0 up to one cell) until they line up. Offsets are saved per map. "
+            "X and Y follow the original map axes and rotate with the map.",
             lambda: [grid.offset_fields["x"], grid.offset_fields["y"]],
             needs_map=True,
         ),
@@ -437,6 +472,15 @@ def build_steps(window: MainWindow) -> list[Step]:
             "the player display. It is disabled during the tour.",
             lambda: [presentation.close_button],
             blocked=True,
+        ),
+        Step(
+            "Export for offline play",
+            "Battlemap \N{RIGHTWARDS ARROW} Export map as PNG saves the whole map at its "
+            "original resolution in the current rotation, with the grid and shapes as "
+            "players see them and, if you like, the fog. Show the PNG later in any image "
+            "viewer, without this app. Try it after the tour.",
+            lambda: menu_title(window.battlemap_menu),
+            needs_map=True,
         ),
         Step(
             "Help is always here",

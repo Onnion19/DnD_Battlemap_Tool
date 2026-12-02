@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from . import model as bm
 from .model import Size
-from .overlays import Audience, OverlayRenderError, RenderContext, Space
+from .overlays import Audience, OverlayRenderError, RenderContext, Space, transform_scale
 from .overlays import render_overlays as draw_overlays
 from .session import MapSession
 from .shapes import is_shape_tool
@@ -34,12 +34,25 @@ SELECT_SLOP_PX = 6.0
 
 
 def context_for(
-    session: MapSession, size: Size, audience: Audience, ratio: float = 1
+    session: MapSession,
+    size: Size,
+    audience: Audience,
+    ratio: float = 1,
+    view: bm.MapView | None = None,
 ) -> RenderContext:
-    if session.view is None:
+    """``view`` replaces the session's player view, e.g. for an off-screen export."""
+    view = session.view if view is None else view
+    if view is None:
         raise ValueError("There is no prepared view.")
     return RenderContext(
-        session.image, size, session.viewport, session.view, session.geometry, audience, ratio
+        session.image,
+        size,
+        session.viewport if view is session.view else size,
+        view,
+        session.geometry,
+        audience,
+        ratio,
+        session.dm_preview_upright,
     )
 
 
@@ -53,26 +66,56 @@ def paint_scene(
     grid_width: float = 1,
 ) -> None:
     painter.fillRect(QRectF(0, 0, size.width, size.height), Qt.GlobalColor.black)
-    view, pixmap = session.view, session.pixmap
-    if view is None or pixmap is None:
+    if session.view is None or session.pixmap is None:
         return
     if audience is Audience.PLAYERS and (not session.shared or session.presentation_blocked):
         return
-    context = context_for(session, size, audience, ratio)
-    area = context.image_rect()
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    if audience is Audience.DM:
-        painter.drawPixmap(area, pixmap, QRectF(pixmap.rect()))
-    else:
-        left, top, right, bottom = bm.visible_rect(view, session.image, size)
-        ox, oy = bm.image_origin(view, size)
-        area = QRectF(
-            ox + left * view.zoom,
-            oy + top * view.zoom,
-            (right - left) * view.zoom,
-            (bottom - top) * view.zoom,
+    try:
+        paint_layers(
+            painter,
+            session,
+            context_for(session, size, audience, ratio),
+            color,
+            grid_width,
+            include_overlays=not session.presentation_blocked,
         )
-        painter.drawPixmap(area, pixmap, QRectF(left, top, right - left, bottom - top))
+    except OverlayRenderError as exc:
+        painter.fillRect(QRectF(0, 0, size.width, size.height), Qt.GlobalColor.black)
+        session.fail(f"{exc} Player output is black and publication is blocked.")
+
+
+def paint_layers(
+    painter: QPainter,
+    session: MapSession,
+    context: RenderContext,
+    color: str,
+    grid_width: float = 1,
+    *,
+    include_overlays: bool = True,
+    include_fog: bool = True,
+) -> None:
+    """Map, grid, overlays and fog in ``context``'s projection; overlay failures raise.
+
+    The caller has already cleared the target; nothing here changes the session.
+    """
+    view, pixmap, audience = context.view, session.pixmap, context.audience
+    if pixmap is None:
+        raise ValueError("There is no prepared map.")
+    size = context.viewport
+    transform = context.transform(Space.MAP)
+    if audience is Audience.PLAYERS:
+        left, top, right, bottom = bm.visible_rect(view, session.image, size)
+        source = QRectF(left, top, right - left, bottom - top)
+    else:
+        source = QRectF(pixmap.rect())
+    painter.save()
+    try:
+        painter.setTransform(transform)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(source, pixmap, source)
+    finally:
+        painter.restore()
+    if audience is Audience.PLAYERS:
         lines = bm.grid_lines(view, session.image, size)
         pen = QPen(QColor(color))
         if grid_width > 1:
@@ -86,42 +129,25 @@ def paint_scene(
             painter.drawLine(QPointF(x, gt), QPointF(x, gb))
         for y in lines.ys:
             painter.drawLine(QPointF(gl, y), QPointF(gr, y))
-    if not session.presentation_blocked:
-        try:
-            draw_overlays(painter, session.overlays, context)
-        except OverlayRenderError as exc:
-            painter.fillRect(QRectF(0, 0, size.width, size.height), Qt.GlobalColor.black)
-            session.fail(f"{exc} Player output is black and publication is blocked.")
-            return
-    if session.fog_enabled:
+    if include_overlays:
+        draw_overlays(painter, session.overlays, context)
+    if include_fog and session.fog_enabled:
         if session.fog_mask is None:
             painter.fillRect(QRectF(0, 0, size.width, size.height), Qt.GlobalColor.black)
         else:
             painter.save()
             try:
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.setTransform(transform)
                 if audience is Audience.DM:
                     painter.setOpacity(session.dm_opacity / 100)
-                    painter.drawImage(area, session.fog_mask)
-                else:
-                    left, top, right, bottom = bm.visible_rect(view, session.image, size)
-                    painter.drawImage(
-                        area, session.fog_mask, QRectF(left, top, right - left, bottom - top)
-                    )
+                painter.drawImage(source, session.fog_mask, source)
             finally:
                 painter.restore()
     if audience is Audience.DM:
-        scale = context.transform(Space.MAP).m11()
         left, top, right, bottom = bm.visible_rect(view, session.image, session.viewport)
         painter.setPen(QPen(QColor("#ffd400"), 2))
-        painter.drawRect(
-            QRectF(
-                area.left() + left * scale,
-                area.top() + top * scale,
-                (right - left) * scale,
-                (bottom - top) * scale,
-            )
-        )
+        painter.drawRect(transform.mapRect(QRectF(left, top, right - left, bottom - top)))
 
 
 def paint_ruler(painter: QPainter, session: MapSession, size: Size) -> None:
@@ -149,6 +175,10 @@ class MapCanvas(QWidget):
         self._drag: QPointF | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         session.changed.connect(self.update)
+        session.projection_changed.connect(self._reset_drag)
+
+    def _reset_drag(self) -> None:
+        self._drag = None
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -212,6 +242,12 @@ class MapPreview(QWidget):
         session.shapes.changed.connect(self.update)
         session.shapes.changed.connect(self._sync_tool)
         session.shapes.aids_changed.connect(self.update)
+        session.projection_changed.connect(self._reset_gesture)
+
+    def _reset_gesture(self) -> None:
+        self._stroke = None
+        self._painting = False
+        self._cursor = None
 
     def sizeHint(self) -> QSize:
         return QSize(640, 480)
@@ -249,9 +285,7 @@ class MapPreview(QWidget):
                 and self._fog_tool()
                 and self.to_image(self._cursor.x(), self._cursor.y()) is not None
             ):
-                scale = min(
-                    size.width / self.session.image.width, size.height / self.session.image.height
-                )
+                scale = transform_scale(context.transform(Space.MAP))
                 radius = self.session.brush_outer_radius * scale
                 painter.setPen(QPen(Qt.GlobalColor.white, 2))
                 painter.drawEllipse(self._cursor, radius, radius)
@@ -263,7 +297,13 @@ class MapPreview(QWidget):
             painter.end()
 
     def to_image(self, x: float, y: float) -> tuple[float, float] | None:
-        return bm.preview_point(x, y, self.session.image, Size(self.width(), self.height()))
+        if self.session.view is None or min(self.width(), self.height()) <= 0:
+            return None
+        context = context_for(self.session, Size(self.width(), self.height()), Audience.DM)
+        point = context.from_target(Space.MAP, QPointF(x, y))
+        if 0 <= point.x() < self.session.image.width and 0 <= point.y() < self.session.image.height:
+            return point.x(), point.y()
+        return None
 
     def _paint(self, point: tuple[float, float]) -> None:
         try:
@@ -343,7 +383,7 @@ class MapPreview(QWidget):
         if self.session.view is None or min(self.width(), self.height()) <= 0:
             return None
         context = context_for(self.session, Size(self.width(), self.height()), Audience.DM)
-        scale = context.transform(Space.GRID).m11()
+        scale = transform_scale(context.transform(Space.GRID))
         return context.from_target(Space.GRID, event.position()), SELECT_SLOP_PX / scale
 
     @staticmethod

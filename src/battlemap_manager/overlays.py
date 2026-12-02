@@ -10,7 +10,12 @@ from typing import Protocol
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QTransform
 
-from .model import DisplayGeometry, MapView, Size, grid_origin, image_origin
+from .model import DisplayGeometry, MapView, Size, image_origin, overview_view, rotate_vector
+
+
+def transform_scale(transform: QTransform) -> float:
+    """Length of a transformed unit vector, including quarter-turn transforms."""
+    return math.hypot(transform.m11(), transform.m12())
 
 
 class Space(Enum):
@@ -33,28 +38,25 @@ class RenderContext:
     geometry: DisplayGeometry
     audience: Audience
     device_ratio: float = 1.0
+    dm_preview_upright: bool = True
 
     def transform(self, space: Space) -> QTransform:
         if space is Space.VIEWPORT:
             return QTransform()
-        if self.audience is Audience.PLAYERS:
-            if space is Space.MAP:
-                ox, oy = image_origin(self.view, self.viewport)
-                scale = self.view.zoom
-            else:
-                ox, oy = grid_origin(self.view, self.viewport)
-                scale = self.view.cell_px
-        else:
-            fitted = min(
-                self.viewport.width / self.image.width, self.viewport.height / self.image.height
-            )
-            ox = (self.viewport.width - self.image.width * fitted) / 2
-            oy = (self.viewport.height - self.image.height * fitted) / 2
-            scale = fitted if space is Space.MAP else fitted * self.view.cell_px / self.view.zoom
-            if space is Space.GRID:
-                ox += self.view.grid_offset_x * scale
-                oy += self.view.grid_offset_y * scale
-        return QTransform(scale, 0, 0, scale, ox, oy)
+        projected = (
+            self.view
+            if self.audience is Audience.PLAYERS
+            else overview_view(self.view, self.image, self.viewport, self.dm_preview_upright)
+        )
+        ox, oy = image_origin(projected, self.viewport)
+        a, b = rotate_vector(projected.zoom, 0, projected.quarter_turns)
+        c, d = rotate_vector(0, projected.zoom, projected.quarter_turns)
+        transform = QTransform(a, b, c, d, ox, oy)
+        if space is Space.GRID:
+            cell = self.view.cell_px / self.view.zoom
+            transform.translate(self.view.grid_offset_x * cell, self.view.grid_offset_y * cell)
+            transform.scale(cell, cell)
+        return transform
 
     def inverse(self, space: Space) -> QTransform:
         transform, ok = self.transform(space).inverted()

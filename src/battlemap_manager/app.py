@@ -64,6 +64,20 @@ def smoke(app: QApplication) -> dict[str, object]:
             shot = canvas.grab().toImage()
             if shot.pixelColor(shot.width() // 2, shot.height() // 2).name() == "#000000":
                 raise RuntimeError("Reveal failed to expose the map.")
+            mask = window.session.fog_mask
+            window.session.rotate(1)
+            shot = canvas.grab().toImage()
+            if (
+                window.session.view is None
+                or window.session.view.quarter_turns != 1
+                or window.session.fog_mask is not mask
+                or shot.pixelColor(shot.width() // 2, shot.height() // 2).name() != "#c03030"
+            ):
+                raise RuntimeError("Rotation failed to carry the revealed map and fog together.")
+            window.session.set_dm_preview_upright(False)
+            window.preview.grab()
+            if window.session.presentation_blocked:
+                raise RuntimeError("Following the rotated scene failed in the DM preview.")
             window.session.zoom(1)
             window.session.save()
             controller.close_map()
@@ -71,6 +85,8 @@ def smoke(app: QApplication) -> dict[str, object]:
                 raise RuntimeError("Portable WebP decoding failed.")
             if window.session.fog_enabled or window.session.shared:
                 raise RuntimeError("Replacement retained fog/publication.")
+            if window.session.view is None or window.session.view.quarter_turns != 0:
+                raise RuntimeError("Replacement retained rotation.")
             if (folder / "map.png").read_bytes() != original:
                 raise RuntimeError("Source image was modified.")
             if window.log.toPlainText():
@@ -85,6 +101,8 @@ def smoke(app: QApplication) -> dict[str, object]:
                 "private_prepare": True,
                 "fog": True,
                 "soft_opacity_fog": True,
+                "rotation": True,
+                "dm_preview_mode": True,
                 "source_unchanged": True,
             }
         finally:

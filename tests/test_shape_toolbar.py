@@ -52,7 +52,7 @@ def test_every_tool_is_listed_in_order_with_an_icon_and_a_tooltip(window: MainWi
 
 
 def test_every_icon_is_drawn_and_different() -> None:
-    names = [*TOOL_ORDER, "delete", "clear"]
+    names = [*TOOL_ORDER, "delete", "clear", "rotate_cw", "rotate_ccw"]
     images = {name: icon_image(name) for name in names}
     for name, image in images.items():
         opaque = sum(image.pixelColor(x, y).alpha() > 0 for x in range(64) for y in range(64))

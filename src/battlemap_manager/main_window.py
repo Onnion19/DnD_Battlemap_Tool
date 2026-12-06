@@ -41,7 +41,7 @@ __all__ = ["BRUSH_MAX", "BRUSH_MIN", "ROLE", "TOOLS", "MainWindow", "SliderField
 TUTORIAL_DONE = "tutorial_done"
 
 HELP_TEXT = (
-    "Choose a folder with PNG/WebP maps. Prepare privately, enable fog if needed, "
+    "Choose a folder with PNG, WebP or JPEG maps. Prepare privately, enable fog if needed, "
     "then Show. Replacement blacks out players until Show is pressed again.\n\n"
     "Picture width is the visible screen area in cm. Default cells are 2.54 cm. "
     "Zoom scales the image only. Grid line width (1-10 px) thickens the player grid. "

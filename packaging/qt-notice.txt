@@ -6,9 +6,11 @@ both open-source (LGPLv3/GPLv2/GPLv3) and commercial use:
 https://pypi.org/project/PySide6/6.10.2/
 https://doc.qt.io/qt-6/licensing.html
 
-QtCore, QtGui, QtWidgets and the WebP image plugin are used under LGPLv3, with
-third-party components under the licenses contained in their corresponding source
-archives. This distribution does not use Qt's GPL-only modules.
+QtCore, QtGui, QtWidgets and the WebP and JPEG image plugins are used under
+LGPLv3, with third-party components under the licenses contained in their
+corresponding source archives. This distribution does not use Qt's GPL-only modules.
+
+This software is based in part on the work of the Independent JPEG Group.
 
 Copyright notices and license texts are included in THIRD-PARTY-NOTICES.
 The complete upstream QtBase, QtImageFormats and PySide/shiboken source archives,

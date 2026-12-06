@@ -9,5 +9,6 @@ binaries = [
     (source, destination)
     for source, destination in binaries
     if "plugins" not in Path(source).parts
-    or Path(source).name.lower() in {"qwebp.dll", "qwindows.dll", "qoffscreen.dll", "qminimal.dll"}
+    or Path(source).name.lower()
+    in {"qjpeg.dll", "qwebp.dll", "qwindows.dll", "qoffscreen.dll", "qminimal.dll"}
 ]

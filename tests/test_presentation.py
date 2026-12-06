@@ -5,13 +5,14 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from battlemap_manager.main_window import MainWindow
 from battlemap_manager.model import DisplayGeometry, image_origin
 from battlemap_manager.session import MapSession
+from battlemap_manager.ui.library_panel import ROLE
 
 
 def pixel(window: MainWindow) -> str:
@@ -45,6 +46,59 @@ def test_prepare_fog_publish_replacement_no_spoilers(window: MainWindow, maps: P
     controller.close_map()
     assert session.path is None and session.fog_mask is None
     assert (maps / "tavern.png").read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "ref", ["castle.jpg", "dungeons/castle.jpeg", "CASTLE.JPG", "dungeons/CASTLE.JPEG"]
+)
+def test_jpeg_discovery_presentation_and_export(window: MainWindow, maps: Path, ref: str) -> None:
+    source = maps.joinpath(*ref.split("/"))
+    image = QImage(800, 600, QImage.Format.Format_RGB32)
+    image.fill(QColor("#377ab5"))
+    assert image.save(str(source))
+    original = source.read_bytes()
+    decoded = QImage(str(source))
+    assert not decoded.isNull()
+
+    window.library_panel.refresh()
+    items = window.tree.findItems(
+        source.name, Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive
+    )
+    assert len(items) == 1 and items[0].data(0, ROLE) == ref
+    window.tree.setCurrentItem(items[0])
+    window.prepare_button.click()
+    assert window.session.path == ref
+    assert window.session.pixmap is not None
+    assert window.session.image.width == 800 and window.session.image.height == 600
+
+    window.session.set_grid(False)
+    window.session.set_fog(True)
+    assert window.controller.show()
+    assert pixel(window) == "#000000"
+    window.session.paint_fog((400, 300), (400, 300), 150, reveal=True)
+    expected = decoded.pixelColor(400, 300).name()
+    assert pixel(window) == expected
+
+    output = maps / "offline-export.png"
+    assert window.exporter.export_to(output, include_fog=False)
+    exported = QImage(str(output))
+    assert (exported.width(), exported.height()) == (800, 600)
+    assert exported.pixelColor(400, 300).name() == expected
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("name", ["broken.jpg", "broken.jpeg"])
+def test_corrupt_jpeg_keeps_existing_map(window: MainWindow, maps: Path, name: str) -> None:
+    assert window.controller.prepare("tavern.png")
+    window.session.set_fog(True)
+    assert window.controller.show()
+    pixmap, mask = window.session.pixmap, window.session.fog_mask
+    (maps / name).write_bytes(b"not an image")
+
+    assert not window.controller.prepare(name)
+    assert window.session.path == "tavern.png" and window.session.shared
+    assert window.session.pixmap is pixmap and window.session.fog_mask is mask
+    assert "Image could not be read" in window.log.toPlainText()
 
 
 def test_brush_connected_hide_opacity_and_toggle(window: MainWindow) -> None:
@@ -232,8 +286,6 @@ def test_allocation_and_paint_failure_fail_closed(
 
     def failed(*args: object) -> QImage:
         raise MemoryError("injected allocation failure")
-
-    from PySide6.QtGui import QImage
 
     with monkeypatch.context() as patch:
         patch.setattr(module, "new_fog_mask", failed)

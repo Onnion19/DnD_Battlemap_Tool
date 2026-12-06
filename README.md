@@ -41,8 +41,9 @@ without expanding it.
 
 ## Maps, player output and fog
 
-Choose a folder with PNG/WebP maps (subfolders supported), filter or refresh its
-contents, then **Prepare privately**. Selecting a library row alone does not
+Choose a folder with PNG, WebP or JPEG (`.jpg` / `.jpeg`) maps (subfolders
+supported), filter or refresh its contents, then **Prepare privately**. Selecting
+a library row alone does not
 change the prepared map. Only **Show on player display** publishes it. Automatic
 display selection prefers a screen other than the DM window's; explicit selection
 and single-screen windowed use are supported.
@@ -411,12 +412,14 @@ The standalone app pins a verified open-source PySide6 release. Upstream confirm
 that PyPI wheels support LGPL/GPL use even though wheel metadata includes a
 commercial-license notice. The build includes LGPL/GPL texts, third-party notices
 and checksum-verified corresponding QtBase/QtImageFormats/PySide source archives.
-Only the required WebP image plugin is collected (PNG is built in); unrelated
-image/icon/input-method plugins and their Qt module dependencies are excluded.
+Only the required WebP and JPEG image plugins are collected (PNG is built in);
+unrelated image/icon/input-method plugins and their Qt module dependencies are excluded.
 The build rejects unexpected Qt modules without license/source coverage. Qt DLLs remain
 separate and replaceable in the one-folder build; preserve notices and sources on
 redistribution. The first release build downloads these public source archives;
 subsequent builds reuse a checksum-verified local build cache.
+
+This software is based in part on the work of the Independent JPEG Group.
 
 Initial performance acceptance: 2048/4096 square maps, 1080p player output and
 the actual standalone preview; combined paint p95 <=33.3 ms and real interactive

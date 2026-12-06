@@ -23,7 +23,7 @@ def smoke(app: QApplication) -> dict[str, object]:
         folder = Path(directory)
         image = QImage(400, 300, QImage.Format.Format_RGB32)
         image.fill(QColor("#c03030"))
-        for name in ("map.png", "nested/map.webp"):
+        for name in ("map.png", "nested/map.webp", "nested/map.jpg", "nested/map.jpeg"):
             path = folder / name
             path.parent.mkdir(exist_ok=True)
             if not image.save(str(path)):
@@ -81,12 +81,13 @@ def smoke(app: QApplication) -> dict[str, object]:
             window.session.zoom(1)
             window.session.save()
             controller.close_map()
-            if not controller.prepare("nested/map.webp"):
-                raise RuntimeError("Portable WebP decoding failed.")
-            if window.session.fog_enabled or window.session.shared:
-                raise RuntimeError("Replacement retained fog/publication.")
-            if window.session.view is None or window.session.view.quarter_turns != 0:
-                raise RuntimeError("Replacement retained rotation.")
+            for name in ("nested/map.webp", "nested/map.jpg", "nested/map.jpeg"):
+                if not controller.prepare(name):
+                    raise RuntimeError(f"Portable image decoding failed: {name}.")
+                if window.session.fog_enabled or window.session.shared:
+                    raise RuntimeError("Replacement retained fog/publication.")
+                if window.session.view is None or window.session.view.quarter_turns != 0:
+                    raise RuntimeError("Replacement retained rotation.")
             if (folder / "map.png").read_bytes() != original:
                 raise RuntimeError("Source image was modified.")
             if window.log.toPlainText():
@@ -98,6 +99,7 @@ def smoke(app: QApplication) -> dict[str, object]:
                 "qt": qVersion(),
                 "png": True,
                 "webp": True,
+                "jpeg": True,
                 "private_prepare": True,
                 "fog": True,
                 "soft_opacity_fog": True,

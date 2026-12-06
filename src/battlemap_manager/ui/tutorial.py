@@ -165,7 +165,7 @@ def build_steps(window: MainWindow) -> list[Step]:
         ),
         Step(
             "Choose your maps folder",
-            "Click Choose folder and pick the folder with your PNG or WebP battlemaps; "
+            "Click Choose folder and pick the folder with your PNG, WebP or JPEG battlemaps; "
             "subfolders are included and the folder is remembered next time. Refresh "
             "rescans it after adding files; Open folder shows it in Explorer.",
             lambda: [library.choose_button, library.refresh_button, library.open_button],

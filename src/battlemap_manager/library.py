@@ -17,8 +17,8 @@ def path_problem(ref: str) -> str | None:
         return "Map path must be relative to the library with safe folder components."
     if any(c in ref for c in '<>:"|?*') or any(ord(c) < 32 for c in ref):
         return "Map path contains invalid filename characters."
-    if not ref.lower().endswith((".png", ".webp")):
-        return "Only PNG and WebP images are supported."
+    if not ref.lower().endswith((".png", ".webp", ".jpg", ".jpeg")):
+        return "Only PNG, WebP and JPEG images are supported."
     return None
 
 

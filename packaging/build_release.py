@@ -57,7 +57,10 @@ def include_sources(distribution: Path) -> None:
                 parts = Path(member.name).parts
                 name = Path(member.name).name.lower()
                 if member.isfile() and (
-                    "LICENSES" in parts or "license" in name or "copying" in name
+                    "LICENSES" in parts
+                    or "license" in name
+                    or "copying" in name
+                    or name in {"copyright", "copyright.txt"}
                 ):
                     if ".." in parts or Path(member.name).is_absolute():
                         raise RuntimeError("Unsafe source archive member.")
@@ -80,8 +83,8 @@ def include_sources(distribution: Path) -> None:
 def verify(executable: Path, output: Path) -> None:
     environment = dict(os.environ)
     environment["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")
-    environment.pop("PYTHONPATH", None)
-    environment.pop("PYTHONHOME", None)
+    for variable in ("PYTHONPATH", "PYTHONHOME", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+        environment.pop(variable, None)
     environment["QT_QPA_PLATFORM"] = "offscreen"
     subprocess.run(
         [str(executable), "--smoke", "--smoke-output", str(output)],

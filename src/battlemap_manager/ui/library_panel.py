@@ -30,7 +30,7 @@ class LibraryPanel(QGroupBox):
         super().__init__("Maps folder")
         self.controller, self.report = controller, report
         self._paths: tuple[str, ...] = ()
-        self.folder_label = QLabel("Choose a local folder containing PNG / WebP maps.")
+        self.folder_label = QLabel("Choose a local folder containing PNG, WebP or JPEG maps.")
         self.folder_label.setWordWrap(True)
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Filter maps...")
@@ -83,7 +83,9 @@ class LibraryPanel(QGroupBox):
                 self._paths = ()
                 self.report(f"Library could not be read: {exc}")
             if not self._paths:
-                self.report("No PNG/WebP maps found. Add files in this folder and Refresh.")
+                self.report(
+                    "No PNG, WebP or JPEG maps found. Add files in this folder and Refresh."
+                )
         self.fill_tree()
 
     def fill_tree(self, *_: object) -> None:
